@@ -1,0 +1,544 @@
+"""Asyncio SOCKS5 (TCP CONNECT + UDP ASSOCIATE) multi-interface load-balancing engine
+with automatic USB/cable hot-plug IP recovery.
+"""
+
+import asyncio
+import socket
+import struct
+import sys
+import threading
+import time
+from dataclasses import dataclass
+
+from net_utils import detect_interfaces
+
+
+@dataclass
+class InterfaceStats:
+    ip: str
+    label: str
+    name: str = ""
+    description: str = ""
+    weight: int = 1
+    online: bool = True
+    rx_bytes: int = 0
+    tx_bytes: int = 0
+    last_rx_bytes: int = 0
+    last_tx_bytes: int = 0
+    rx_mbps: float = 0.0
+    tx_mbps: float = 0.0
+    active_conns: int = 0
+    total_conns: int = 0
+    failures: int = 0
+
+
+class ClientUdpProtocol(asyncio.DatagramProtocol):
+    def __init__(self, relay: "UdpAssociateRelay"):
+        self.relay = relay
+
+    def datagram_received(self, data: bytes, addr: tuple[str, int]):
+        self.relay.handle_client_datagram(data, addr)
+
+
+class RemoteUdpProtocol(asyncio.DatagramProtocol):
+    def __init__(self, relay: "UdpAssociateRelay", iface: InterfaceStats):
+        self.relay = relay
+        self.iface = iface
+
+    def datagram_received(self, data: bytes, addr: tuple[str, int]):
+        self.relay.handle_remote_datagram(data, addr, self.iface)
+
+
+class UdpAssociateRelay:
+    def __init__(self, server: "DualNetSocks5Server"):
+        self.server = server
+        self.client_addr: tuple[str, int] | None = None
+        self.client_transport: asyncio.DatagramTransport | None = None
+        # Keyed by id(iface) so IP changes on hot-plug keep the same slot
+        self.remote_transports: dict[int, tuple[asyncio.DatagramTransport, InterfaceStats, str]] = {}
+        self.peer_iface_map: dict[tuple[str, int], int] = {}
+        self.loop = asyncio.get_running_loop()
+
+    async def start(self) -> int:
+        t_client, _ = await self.loop.create_datagram_endpoint(
+            lambda: ClientUdpProtocol(self),
+            local_addr=("127.0.0.1", 0),
+        )
+        self.client_transport = t_client  # type: ignore[assignment]
+        local_port = t_client.get_extra_info("sockname")[1]
+
+        for iface in self.server.interfaces:
+            await self.bind_interface_socket(iface)
+        return local_port
+
+    async def bind_interface_socket(self, iface: InterfaceStats):
+        key = id(iface)
+        old = self.remote_transports.pop(key, None)
+        if old is not None:
+            try:
+                old[0].close()
+            except Exception:
+                pass
+        if not iface.online or not iface.ip:
+            return
+        try:
+            t_rem, _ = await self.loop.create_datagram_endpoint(
+                lambda i=iface: RemoteUdpProtocol(self, i),
+                local_addr=(iface.ip, 0),
+            )
+            self.remote_transports[key] = (t_rem, iface, iface.ip)  # type: ignore[assignment]
+        except Exception:
+            iface.failures += 1
+
+    def handle_client_datagram(self, data: bytes, addr: tuple[str, int]):
+        self.client_addr = addr
+        if len(data) < 10 or data[2] != 0:
+            return
+        atyp = data[3]
+        offset = 4
+        if atyp == 1:
+            if len(data) < offset + 6:
+                return
+            dst_host = socket.inet_ntoa(data[offset : offset + 4])
+            offset += 4
+        elif atyp == 3:
+            dlen = data[offset]
+            offset += 1
+            if len(data) < offset + dlen + 2:
+                return
+            dst_host = data[offset : offset + dlen].decode("utf-8", errors="replace")
+            offset += dlen
+        else:
+            return
+
+        dst_port = struct.unpack("!H", data[offset : offset + 2])[0]
+        payload = data[offset + 2 :]
+
+        if atyp == 1:
+            self._send_to_peer(dst_host, dst_port, payload)
+        else:
+            asyncio.create_task(self._resolve_and_send(dst_host, dst_port, payload))
+
+    async def _resolve_and_send(self, host: str, port: int, payload: bytes):
+        try:
+            infos = await self.loop.getaddrinfo(host, port, family=socket.AF_INET, type=socket.SOCK_DGRAM)
+            if infos:
+                self._send_to_peer(infos[0][4][0], port, payload)
+        except Exception:
+            pass
+
+    def _send_to_peer(self, dst_ip: str, dst_port: int, payload: bytes):
+        peer = (dst_ip, dst_port)
+        iface_key = self.peer_iface_map.get(peer)
+        if iface_key is None or iface_key not in self.remote_transports:
+            candidates = self.server.next_interface_order()
+            if not candidates:
+                return
+            iface_key = id(candidates[0])
+            self.peer_iface_map[peer] = iface_key
+
+        entry = self.remote_transports.get(iface_key)
+        if entry is None:
+            return
+        transport, iface, _ = entry
+        try:
+            transport.sendto(payload, peer)
+            iface.tx_bytes += len(payload)
+        except Exception:
+            iface.failures += 1
+
+    def handle_remote_datagram(self, data: bytes, addr: tuple[str, int], iface: InterfaceStats):
+        if self.client_transport is None or self.client_addr is None:
+            return
+        try:
+            header = b"\x00\x00\x00\x01" + socket.inet_aton(addr[0]) + struct.pack("!H", addr[1])
+            self.client_transport.sendto(header + data, self.client_addr)
+            iface.rx_bytes += len(data)
+        except Exception:
+            pass
+
+    def close(self):
+        self.server.udp_relays.discard(self)
+        if self.client_transport is not None:
+            try:
+                self.client_transport.close()
+            except Exception:
+                pass
+        for t_rem, _, _ in self.remote_transports.values():
+            try:
+                t_rem.close()
+            except Exception:
+                pass
+        self.remote_transports.clear()
+
+
+class DualNetSocks5Server:
+    def __init__(self, listen_host: str, listen_port: int, interfaces: list[InterfaceStats]):
+        self.listen_host = listen_host
+        self.listen_port = listen_port
+        self.interfaces = interfaces
+        self.udp_relays: set[UdpAssociateRelay] = set()
+        self._rr_pool: list[int] = []
+        for idx, iface in enumerate(interfaces):
+            self._rr_pool.extend([idx] * max(1, iface.weight))
+        self._rr_cursor = 0
+
+    def next_interface_order(self) -> list[InterfaceStats]:
+        online_ifaces = [i for i in self.interfaces if i.online and i.ip]
+        if not online_ifaces:
+            return []
+        if not self._rr_pool:
+            return online_ifaces
+        start_idx = self._rr_pool[self._rr_cursor % len(self._rr_pool)]
+        self._rr_cursor += 1
+        primary = self.interfaces[start_idx]
+        ordered = [primary] if (primary.online and primary.ip) else []
+        for iface in online_ifaces:
+            if iface is not primary:
+                ordered.append(iface)
+        return ordered
+
+    async def refresh_interfaces_loop(self, stop_event: asyncio.Event):
+        """Periodically check for USB/cable disconnect & reconnect with new IP."""
+        loop = asyncio.get_running_loop()
+        while not stop_event.is_set():
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=3.5)
+                break
+            except asyncio.TimeoutError:
+                pass
+
+            try:
+                detected = await loop.run_in_executor(None, detect_interfaces)
+            except Exception:
+                continue
+
+            by_name = {d.name: d for d in detected}
+            by_desc = {d.description: d for d in detected if d.description}
+            by_ip = {d.ip: d for d in detected}
+
+            for iface in self.interfaces:
+                match = by_name.get(iface.name) or by_desc.get(iface.description) or by_ip.get(iface.ip)
+                if match is None:
+                    if iface.online:
+                        iface.online = False
+                        for relay in list(self.udp_relays):
+                            await relay.bind_interface_socket(iface)
+                else:
+                    ip_changed = (match.ip != iface.ip) or (not iface.online)
+                    iface.ip = match.ip
+                    iface.name = match.name
+                    iface.online = True
+                    if ip_changed:
+                        for relay in list(self.udp_relays):
+                            await relay.bind_interface_socket(iface)
+
+    async def pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, iface: InterfaceStats, is_rx: bool):
+        try:
+            while True:
+                data = await reader.read(65536)
+                if not data:
+                    break
+                if is_rx:
+                    iface.rx_bytes += len(data)
+                else:
+                    iface.tx_bytes += len(data)
+                writer.write(data)
+                await writer.drain()
+        except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, OSError):
+            pass
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def connect_via_interface(self, target_host: str, target_port: int, iface: InterfaceStats, timeout: float = 8.0):
+        loop = asyncio.get_running_loop()
+        infos = await loop.getaddrinfo(target_host, target_port, family=socket.AF_INET, type=socket.SOCK_STREAM)
+        if not infos:
+            raise OSError(f"No IPv4 address for {target_host}")
+
+        remote_addr = infos[0][4]
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        try:
+            sock.bind((iface.ip, 0))
+            await asyncio.wait_for(loop.sock_connect(sock, remote_addr), timeout=timeout)
+            return await asyncio.open_connection(sock=sock)
+        except OSError as exc:
+            # WinError 10049 = local IP disappeared (cable unplugged)
+            if getattr(exc, "winerror", None) == 10049:
+                iface.online = False
+            try:
+                sock.close()
+            except Exception:
+                pass
+            raise
+        except Exception:
+            try:
+                sock.close()
+            except Exception:
+                pass
+            raise
+
+    async def handle_client(self, client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter):
+        remote_writer = None
+        chosen_iface = None
+        udp_relay: UdpAssociateRelay | None = None
+        try:
+            header = await asyncio.wait_for(client_reader.readexactly(2), timeout=10.0)
+            ver, nmethods = header[0], header[1]
+            if ver != 5:
+                client_writer.close()
+                return
+            methods = await asyncio.wait_for(client_reader.readexactly(nmethods), timeout=10.0)
+            if 0 not in methods:
+                client_writer.write(b"\x05\xff")
+                await client_writer.drain()
+                client_writer.close()
+                return
+
+            client_writer.write(b"\x05\x00")
+            await client_writer.drain()
+
+            req = await asyncio.wait_for(client_reader.readexactly(4), timeout=10.0)
+            ver, cmd, _, atyp = req
+            if ver != 5:
+                client_writer.close()
+                return
+
+            if atyp == 1:
+                target_host = socket.inet_ntoa(await asyncio.wait_for(client_reader.readexactly(4), timeout=10.0))
+            elif atyp == 3:
+                dlen = (await asyncio.wait_for(client_reader.readexactly(1), timeout=10.0))[0]
+                target_host = (await asyncio.wait_for(client_reader.readexactly(dlen), timeout=10.0)).decode("utf-8", errors="replace")
+            elif atyp == 4:
+                raw_ip6 = await asyncio.wait_for(client_reader.readexactly(16), timeout=10.0)
+                target_host = socket.inet_ntop(socket.AF_INET6, raw_ip6)
+            else:
+                client_writer.write(b"\x05\x08\x00\x01\x00\x00\x00\x00\x00\x00")
+                await client_writer.drain()
+                client_writer.close()
+                return
+
+            target_port = struct.unpack("!H", await asyncio.wait_for(client_reader.readexactly(2), timeout=10.0))[0]
+
+            if cmd == 3:  # UDP ASSOCIATE
+                udp_relay = UdpAssociateRelay(self)
+                self.udp_relays.add(udp_relay)
+                udp_port = await udp_relay.start()
+                reply = b"\x05\x00\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack("!H", udp_port)
+                client_writer.write(reply)
+                await client_writer.drain()
+                while await client_reader.read(1024):
+                    pass
+                return
+
+            if cmd != 1:
+                client_writer.write(b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00")
+                await client_writer.drain()
+                client_writer.close()
+                return
+
+            if atyp == 4:
+                client_writer.write(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00")
+                await client_writer.drain()
+                client_writer.close()
+                return
+
+            remote_reader = None
+            for iface in self.next_interface_order():
+                try:
+                    remote_reader, remote_writer = await self.connect_via_interface(target_host, target_port, iface)
+                    chosen_iface = iface
+                    break
+                except Exception:
+                    iface.failures += 1
+                    continue
+
+            if remote_reader is None or remote_writer is None or chosen_iface is None:
+                client_writer.write(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00")
+                await client_writer.drain()
+                client_writer.close()
+                return
+
+            chosen_iface.active_conns += 1
+            chosen_iface.total_conns += 1
+
+            client_writer.write(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+            await client_writer.drain()
+
+            t1 = asyncio.create_task(self.pipe(client_reader, remote_writer, chosen_iface, is_rx=False))
+            t2 = asyncio.create_task(self.pipe(remote_reader, client_writer, chosen_iface, is_rx=True))
+            await asyncio.gather(t1, t2, return_exceptions=True)
+
+        except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionResetError, OSError):
+            pass
+        finally:
+            if udp_relay is not None:
+                udp_relay.close()
+            if chosen_iface is not None:
+                chosen_iface.active_conns = max(0, chosen_iface.active_conns - 1)
+            for w in (client_writer, remote_writer):
+                if w is not None:
+                    try:
+                        w.close()
+                    except Exception:
+                        pass
+
+
+class ProxyController:
+    """Thread-safe lifecycle & metrics controller for the Web UI."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stop_event: asyncio.Event | None = None
+        self._server_logic: DualNetSocks5Server | None = None
+        self.running = False
+        self.listen_host = "127.0.0.1"
+        self.listen_port = 1080
+        self.started_at: float | None = None
+        self.last_error: str | None = None
+        self._last_sample_time = time.monotonic()
+
+    def start(self, interfaces_cfg: list[dict], host: str = "127.0.0.1", port: int = 1080) -> dict:
+        self.stop()
+        if not interfaces_cfg:
+            return {"ok": False, "error": "Select at least one network interface."}
+
+        stats = [
+            InterfaceStats(
+                ip=item["ip"],
+                label=item.get("label") or item.get("name") or item["ip"],
+                name=item.get("name") or item.get("label") or "",
+                description=item.get("description") or "",
+                weight=int(item.get("weight", 1)),
+            )
+            for item in interfaces_cfg
+        ]
+
+        ready_ev = threading.Event()
+        self.last_error = None
+        self.listen_host = host
+        self.listen_port = int(port)
+
+        def runner():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            self._loop = loop
+            self._stop_event = asyncio.Event()
+            self._server_logic = DualNetSocks5Server(self.listen_host, self.listen_port, stats)
+
+            async def serve():
+                try:
+                    srv = await asyncio.start_server(
+                        self._server_logic.handle_client, self.listen_host, self.listen_port
+                    )
+                    self.running = True
+                    self.started_at = time.time()
+                    self._last_sample_time = time.monotonic()
+                    watcher = asyncio.create_task(self._server_logic.refresh_interfaces_loop(self._stop_event))
+                    ready_ev.set()
+                    async with srv:
+                        await self._stop_event.wait()
+                    watcher.cancel()
+                except Exception as exc:
+                    self.last_error = str(exc)
+                    self.running = False
+                    ready_ev.set()
+
+            try:
+                loop.run_until_complete(serve())
+            finally:
+                self.running = False
+                loop.close()
+
+        self._thread = threading.Thread(target=runner, daemon=True)
+        self._thread.start()
+        ready_ev.wait(timeout=4.0)
+
+        if self.last_error:
+            return {"ok": False, "error": self.last_error}
+        return {"ok": True, "host": self.listen_host, "port": self.listen_port}
+
+    def stop(self) -> dict:
+        with self._lock:
+            if self._loop and self._stop_event and self.running:
+                self._loop.call_soon_threadsafe(self._stop_event.set)
+            if self._thread and self._thread.is_alive():
+                self._thread.join(timeout=2.5)
+            self.running = False
+            self._thread = None
+            self._loop = None
+            self._stop_event = None
+            return {"ok": True}
+
+    def get_status(self) -> dict:
+        now = time.monotonic()
+        dt = max(0.2, now - self._last_sample_time)
+        self._last_sample_time = now
+
+        if not self.running or self._server_logic is None:
+            return {
+                "running": False,
+                "host": self.listen_host,
+                "port": self.listen_port,
+                "uptime_sec": 0,
+                "total_rx_mbps": 0.0,
+                "total_tx_mbps": 0.0,
+                "total_rx_mbs": 0.0,
+                "total_active_conns": 0,
+                "interfaces": [],
+                "error": self.last_error,
+            }
+
+        iface_list = []
+        total_rx_mbps = 0.0
+        total_tx_mbps = 0.0
+        total_rx_mbs = 0.0
+        total_active_conns = 0
+
+        for iface in self._server_logic.interfaces:
+            rx_delta = iface.rx_bytes - iface.last_rx_bytes
+            tx_delta = iface.tx_bytes - iface.last_tx_bytes
+            iface.last_rx_bytes = iface.rx_bytes
+            iface.last_tx_bytes = iface.tx_bytes
+
+            iface.rx_mbps = round((rx_delta * 8) / (dt * 1_000_000), 2)
+            iface.tx_mbps = round((tx_delta * 8) / (dt * 1_000_000), 2)
+
+            total_rx_mbps += iface.rx_mbps
+            total_tx_mbps += iface.tx_mbps
+            total_rx_mbs += rx_delta / (dt * 1_048_576)
+            total_active_conns += iface.active_conns
+
+            iface_list.append({
+                "ip": iface.ip,
+                "name": iface.name,
+                "label": iface.label,
+                "online": iface.online,
+                "weight": iface.weight,
+                "rx_mbps": iface.rx_mbps,
+                "tx_mbps": iface.tx_mbps,
+                "rx_bytes": iface.rx_bytes,
+                "tx_bytes": iface.tx_bytes,
+                "active_conns": iface.active_conns,
+                "total_conns": iface.total_conns,
+                "failures": iface.failures,
+            })
+
+        return {
+            "running": True,
+            "host": self.listen_host,
+            "port": self.listen_port,
+            "uptime_sec": int(time.time() - (self.started_at or time.time())),
+            "total_rx_mbps": round(total_rx_mbps, 2),
+            "total_tx_mbps": round(total_tx_mbps, 2),
+            "total_rx_mbs": round(total_rx_mbs, 2),
+            "total_active_conns": total_active_conns,
+            "interfaces": iface_list,
+            "error": self.last_error,
+        }
