@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DualNet — Multi-Internet SOCKS5 Load Balancer</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #121826;
+      --panel-2: #182032;
+      --border: #253047;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --purple: #a855f7;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at top right, #162038 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 24px;
+    }
+    .container { max-width: 1120px; margin: 0 auto; }
+
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 16px; margin-bottom: 22px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 42px; height: 42px; border-radius: 12px;
+      background: linear-gradient(135deg, var(--accent), var(--purple));
+      display: grid; place-items: center; font-weight: 800; font-size: 18px; color: #08101c;
+      box-shadow: 0 8px 24px rgba(56, 189, 248, 0.25);
+    }
+    .brand h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
+    .brand p { font-size: 13px; color: var(--muted); }
+
+    .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 8px 14px; border-radius: 999px; font-size: 13px; font-weight: 600;
+      background: var(--panel); border: 1px solid var(--border);
+    }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+    .dot.on { background: var(--green); box-shadow: 0 0 10px var(--green); }
+
+    button {
+      border: none; cursor: pointer; font-weight: 600; font-size: 13px;
+      padding: 10px 16px; border-radius: 10px; transition: 0.15s ease;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), #0ea5e9); color: #061320;
+    }
+    .btn-primary:hover { filter: brightness(1.1); transform: translateY(-1px); }
+    .btn-danger { background: rgba(239, 68, 68, 0.16); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+    .btn-danger:hover { background: rgba(239, 68, 68, 0.26); }
+    .btn-ghost { background: var(--panel); color: var(--text); border: 1px solid var(--border); }
+    .btn-ghost:hover { background: var(--panel-2); }
+    .btn-sm { padding: 6px 11px; font-size: 12px; border-radius: 8px; }
+
+    .banner {
+      display: none; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 12px 16px; border-radius: 12px; margin-bottom: 18px; font-size: 13px;
+      background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); color: #fde68a;
+    }
+    .banner.show { display: flex; }
+
+    .stats-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px; margin-bottom: 20px;
+    }
+    .stat-card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
+    .stat-val { font-size: 28px; font-weight: 700; margin-top: 6px; font-variant-numeric: tabular-nums; }
+    .stat-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
+      padding: 18px 20px; margin-bottom: 20px;
+    }
+    .card-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px;
+    }
+    .card-title { font-size: 15px; font-weight: 600; }
+
+    canvas { width: 100%; height: 180px; display: block; border-radius: 10px; background: #0d1320; }
+
+    .iface-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+    .iface-card {
+      background: var(--panel-2); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
+      transition: border-color 0.2s;
+    }
+    .iface-card.enabled { border-color: rgba(56, 189, 248, 0.5); }
+    .iface-card.virtual { opacity: 0.65; }
+    .iface-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .iface-name { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+    .badge {
+      font-size: 10px; padding: 2px 7px; border-radius: 999px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 0.4px;
+    }
+    .badge-phys { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+    .badge-virt { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
+    .iface-ip { font-family: monospace; font-size: 13px; color: var(--accent); margin-top: 3px; }
+    .iface-desc { font-size: 12px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+
+    .switch { position: relative; display: inline-block; width: 42px; height: 24px; flex-shrink: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; cursor: pointer; inset: 0; background: #2c3852; border-radius: 999px; transition: 0.2s;
+    }
+    .slider:before {
+      content: ""; position: absolute; height: 18px; width: 18px; left: 3px; bottom: 3px;
+      background: #fff; border-radius: 50%; transition: 0.2s;
+    }
+    input:checked + .slider { background: var(--accent); }
+    input:checked + .slider:before { transform: translateX(18px); }
+
+    .iface-metrics {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+      margin: 14px 0; padding: 10px; background: rgba(11, 15, 23, 0.55); border-radius: 10px;
+      font-variant-numeric: tabular-nums;
+    }
+    .m-label { font-size: 11px; color: var(--muted); }
+    .m-val { font-size: 14px; font-weight: 700; margin-top: 2px; }
+
+    .iface-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .weight-wrap { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+    .weight-wrap input[type="range"] { width: 85px; accent-color: var(--accent); }
+    .test-result { font-size: 12px; color: var(--muted); margin-top: 8px; min-height: 16px; }
+
+    .setup-box {
+      display: flex; flex-wrap: wrap; gap: 18px; align-items: center; justify-content: space-between;
+      font-size: 13px; color: var(--muted);
+    }
+    .code-chip {
+      font-family: monospace; background: #0b0f17; border: 1px solid var(--border);
+      padding: 6px 10px; border-radius: 8px; color: var(--text); font-size: 13px;
+    }
+    input[type="number"] {
+      width: 82px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border);
+      background: #0b0f17; color: var(--text); font-size: 13px; font-family: monospace;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="logo">DN</div>
+        <div>
+          <h1>DualNet Proxy</h1>
+          <p>Combine JioFiber + Phone 5G (TCP &amp; UDP SOCKS5 Load Balancer)</p>
+        </div>
+      </div>
+      <div class="controls">
+        <div class="pill">
+          <span id="statusDot" class="dot"></span>
+          <span id="statusText">Stopped</span>
+        </div>
+        <label style="font-size:13px;color:var(--muted)">Port:
+          <input id="portInput" type="number" value="1080" min="1024" max="65535" />
+        </label>
+        <button class="btn-ghost" onclick="loadInterfaces()">↻ Refresh Adapters</button>
+        <button id="toggleBtn" class="btn-primary" onclick="toggleProxy()">▶ Start Proxy</button>
+      </div>
+    </header>
+
+    <div id="conflictBanner" class="banner">
+      <span id="conflictText"></span>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">Combined Download</div>
+        <div id="totalMbs" class="stat-val" style="color:var(--accent)">0.00 MB/s</div>
+        <div id="totalMbps" class="stat-sub">0.00 Mbps</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Combined Upload</div>
+        <div id="totalTxMbps" class="stat-val" style="color:var(--purple)">0.00 Mbps</div>
+        <div class="stat-sub">Across active links</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Active Connections</div>
+        <div id="totalConns" class="stat-val" style="color:var(--green)">0</div>
+        <div id="uptimeText" class="stat-sub">Uptime: 0s</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Total Downloaded</div>
+        <div id="totalData" class="stat-val">0 MB</div>
+        <div class="stat-sub">Since proxy started</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">Live Per-Interface Download Speed (Mbps)</div>
+        <div id="chartLegend" style="font-size:12px;color:var(--muted);display:flex;gap:14px;"></div>
+      </div>
+      <canvas id="speedChart" width="1060" height="180"></canvas>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">Network Adapters</div>
+        <span style="font-size:12px;color:var(--muted)">Toggle adapters on/off and adjust weights, then click Start / Apply</span>
+      </div>
+      <div id="ifaceList" class="iface-list"></div>
+    </div>
+
+    <div class="card">
+      <div class="setup-box">
+        <div>
+          <strong style="color:var(--text)">FDM / qBittorrent Proxy Settings:</strong>
+          Type <span class="code-chip">SOCKS5</span> &nbsp;
+          Host <span class="code-chip">127.0.0.1</span> &nbsp;
+          Port <span id="chipPort" class="code-chip">1080</span> &nbsp;
+          Auth <span class="code-chip">None</span>
+        </div>
+        <div>Tip: After starting DualNet, <strong>Pause &amp; Resume</strong> your torrent so connections route through the proxy.</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const COLORS = ["#38bdf8", "#22c55e", "#a855f7", "#f59e0b", "#f43f5e"];
+    let detected = [];
+    let selectedState = {}; // ip -> { enabled, weight, label }
+    let proxyRunning = false;
+    let history = {}; // ip -> array of last 60 rx_mbps values
+
+    function fmtBytes(bytes) {
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + " KB";
+      if (bytes < 1024 ** 3) return (bytes / (1024 ** 2)).toFixed(1) + " MB";
+      return (bytes / (1024 ** 3)).toFixed(2) + " GB";
+    }
+
+    async function loadInterfaces() {
+      const res = await fetch("/api/interfaces");
+      const data = await res.json();
+      detected = data.interfaces || [];
+
+      const conflicts = detected.filter(i => i.is_virtual && (i.name.toLowerCase().includes("nord") || i.name.toLowerCase().includes("net-merge")));
+      const banner = document.getElementById("conflictBanner");
+      if (conflicts.length > 0) {
+        document.getElementById("conflictText").textContent =
+          "Detected active virtual/VPN adapter (" + conflicts.map(c => c.name).join(", ") +
+          "). Disable NordVPN and exit net-merge if they interfere with direct routing.";
+        banner.classList.add("show");
+      } else {
+        banner.classList.remove("show");
+      }
+
+      for (const iface of detected) {
+        if (!selectedState[iface.name]) {
+          selectedState[iface.name] = {
+            enabled: iface.recommended,
+            weight: 1,
+            label: iface.name,
+          };
+        }
+      }
+      renderInterfaces();
+    }
+
+    function renderInterfaces(liveStats = []) {
+      const statsMap = {};
+      for (const s of liveStats) statsMap[s.name || s.label] = s;
+
+      const list = document.getElementById("ifaceList");
+      list.innerHTML = "";
+
+      detected.forEach((iface, idx) => {
+        const st = selectedState[iface.name] || { enabled: false, weight: 1, label: iface.name };
+        const live = statsMap[iface.name] || { rx_mbps: 0, tx_mbps: 0, active_conns: 0, rx_bytes: 0, online: true, ip: iface.ip };
+
+        const card = document.createElement("div");
+        card.className = "iface-card " + (st.enabled ? "enabled " : "") + (iface.is_virtual ? "virtual" : "");
+        card.innerHTML = `
+          <div class="iface-top">
+            <div>
+              <div class="iface-name">
+                ${iface.name}
+                <span class="badge ${iface.is_virtual ? "badge-virt" : "badge-phys"}">
+                  ${iface.is_virtual ? "Virtual / VPN" : "Physical"}
+                </span>
+                <span class="badge" id="online-${idx}" style="display:${proxyRunning && st.enabled ? "inline-block" : "none"};background:${live.online ? "rgba(34,197,94,0.16)" : "rgba(239,68,68,0.18)"};color:${live.online ? "#86efac" : "#fca5a5"}">
+                  ${live.online ? "Online" : "Unplugged"}
+                </span>
+              </div>
+              <div class="iface-ip" id="ip-${idx}">${live.ip || iface.ip} ${iface.link_speed ? "• " + iface.link_speed : ""}</div>
+              <div class="iface-desc" title="${iface.description}">${iface.description}</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" ${st.enabled ? "checked" : ""} onchange="toggleIface('${iface.name}', this.checked)">
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="iface-metrics">
+            <div><div class="m-label">Download</div><div class="m-val" id="rx-${idx}">${live.rx_mbps.toFixed(2)} Mbps</div></div>
+            <div><div class="m-label">Upload</div><div class="m-val" id="tx-${idx}">${live.tx_mbps.toFixed(2)} Mbps</div></div>
+            <div><div class="m-label">Conns / Data</div><div class="m-val" id="cd-${idx}">${live.active_conns} / ${fmtBytes(live.rx_bytes)}</div></div>
+          </div>
+          <div class="iface-footer">
+            <div class="weight-wrap">
+              <span>Weight: <strong id="wval-${idx}">${st.weight}x</strong></span>
+              <input type="range" min="1" max="5" value="${st.weight}" oninput="setWeight('${iface.name}', ${idx}, this.value)">
+            </div>
+            <button class="btn-ghost btn-sm" onclick="testIface('${iface.ip}', ${idx})">Test Link</button>
+          </div>
+          <div class="test-result" id="test-${idx}"></div>
+        `;
+        list.appendChild(card);
+      });
+    }
+
+    function toggleIface(name, checked) {
+      if (selectedState[name]) selectedState[name].enabled = checked;
+      renderInterfaces();
+    }
+
+    function setWeight(name, idx, val) {
+      if (selectedState[name]) selectedState[name].weight = parseInt(val, 10);
+      const el = document.getElementById("wval-" + idx);
+      if (el) el.textContent = val + "x";
+    }
+
+    async function testIface(ip, idx) {
+      const el = document.getElementById("test-" + idx);
+      el.style.color = "var(--muted)";
+      el.textContent = "Testing latency & public IP...";
+      try {
+        const res = await fetch("/api/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ip }),
+        });
+        const data = await res.json();
+        if (data.ok) {
+          el.style.color = "#86efac";
+          el.textContent = `✓ Online (${data.latency_ms} ms) — Public IP: ${data.public_ip || "N/A"}`;
+        } else {
+          el.style.color = "#fca5a5";
+          el.textContent = "✗ Failed: " + (data.error || "No route");
+        }
+      } catch (e) {
+        el.style.color = "#fca5a5";
+        el.textContent = "✗ Error testing link";
+      }
+    }
+
+    async function toggleProxy() {
+      const btn = document.getElementById("toggleBtn");
+      if (proxyRunning) {
+        await fetch("/api/stop", { method: "POST", body: "{}" });
+        pollStatus();
+        return;
+      }
+      const chosen = detected
+        .filter(i => selectedState[i.name] && selectedState[i.name].enabled)
+        .map(i => ({
+          ip: i.ip,
+          name: i.name,
+          description: i.description,
+          label: i.name,
+          weight: selectedState[i.name].weight,
+        }));
+
+      if (chosen.length === 0) {
+        alert("Enable at least one network adapter first!");
+        return;
+      }
+
+      const port = parseInt(document.getElementById("portInput").value, 10) || 1080;
+      document.getElementById("chipPort").textContent = port;
+      btn.disabled = true;
+      const res = await fetch("/api/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ interfaces: chosen, port }),
+      });
+      const data = await res.json();
+      btn.disabled = false;
+      if (!data.ok) alert("Failed to start proxy: " + data.error);
+      history = {};
+      pollStatus();
+    }
+
+    function drawChart(interfaces) {
+      const canvas = document.getElementById("speedChart");
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width, h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      let maxVal = 10;
+      for (const iface of interfaces) {
+        const arr = history[iface.name || iface.label] || [];
+        for (const v of arr) if (v > maxVal) maxVal = v;
+      }
+      maxVal = Math.ceil(maxVal * 1.15);
+
+      // Grid lines
+      ctx.strokeStyle = "#1e293b";
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "#64748b";
+      ctx.font = "11px monospace";
+      for (let g = 0; g <= 4; g++) {
+        const y = h - 18 - ((h - 32) * g / 4);
+        ctx.beginPath(); ctx.moveTo(42, y); ctx.lineTo(w - 10, y); ctx.stroke();
+        ctx.fillText(((maxVal * g) / 4).toFixed(0) + "M", 4, y + 4);
+      }
+
+      const legend = document.getElementById("chartLegend");
+      legend.innerHTML = "";
+
+      interfaces.forEach((iface, idx) => {
+        const color = COLORS[idx % COLORS.length];
+        legend.innerHTML += `<span style="color:${color}">● ${iface.label} (${iface.rx_mbps.toFixed(1)} Mbps)</span>`;
+        const arr = history[iface.name || iface.label] || [];
+        if (arr.length < 2) return;
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        arr.forEach((val, i) => {
+          const x = 42 + ((w - 54) * i / 59);
+          const y = h - 18 - ((h - 32) * (val / maxVal));
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      });
+    }
+
+    async function pollStatus() {
+      try {
+        const res = await fetch("/api/status");
+        const st = await res.json();
+        proxyRunning = st.running;
+
+        const dot = document.getElementById("statusDot");
+        const txt = document.getElementById("statusText");
+        const btn = document.getElementById("toggleBtn");
+        if (st.running) {
+          dot.classList.add("on");
+          txt.textContent = `Running on ${st.host}:${st.port}`;
+          btn.textContent = "■ Stop Proxy";
+          btn.className = "btn-danger";
+        } else {
+          dot.classList.remove("on");
+          txt.textContent = "Stopped";
+          btn.textContent = "▶ Start Proxy";
+          btn.className = "btn-primary";
+        }
+
+        document.getElementById("totalMbs").textContent = st.total_rx_mbs.toFixed(2) + " MB/s";
+        document.getElementById("totalMbps").textContent = st.total_rx_mbps.toFixed(2) + " Mbps";
+        document.getElementById("totalTxMbps").textContent = st.total_tx_mbps.toFixed(2) + " Mbps";
+        document.getElementById("totalConns").textContent = st.total_active_conns;
+        document.getElementById("uptimeText").textContent = "Uptime: " + st.uptime_sec + "s";
+
+        let totalBytes = 0;
+        const statsMap = {};
+        for (const iface of st.interfaces || []) {
+          const key = iface.name || iface.label;
+          totalBytes += iface.rx_bytes;
+          statsMap[key] = iface;
+          if (!history[key]) history[key] = new Array(60).fill(0);
+          history[key].push(iface.rx_mbps);
+          if (history[key].length > 60) history[key].shift();
+        }
+        document.getElementById("totalData").textContent = fmtBytes(totalBytes);
+
+        detected.forEach((iface, idx) => {
+          const live = statsMap[iface.name];
+          if (!live) return;
+          iface.ip = live.ip || iface.ip;
+          const rxEl = document.getElementById("rx-" + idx);
+          const txEl = document.getElementById("tx-" + idx);
+          const cdEl = document.getElementById("cd-" + idx);
+          const ipEl = document.getElementById("ip-" + idx);
+          const onEl = document.getElementById("online-" + idx);
+          if (rxEl) rxEl.textContent = live.rx_mbps.toFixed(2) + " Mbps";
+          if (txEl) txEl.textContent = live.tx_mbps.toFixed(2) + " Mbps";
+          if (cdEl) cdEl.textContent = `${live.active_conns} / ${fmtBytes(live.rx_bytes)}`;
+          if (ipEl && live.ip) ipEl.textContent = `${live.ip}${iface.link_speed ? " • " + iface.link_speed : ""}`;
+          if (onEl) {
+            onEl.style.display = "inline-block";
+            onEl.textContent = live.online ? "Online" : "Unplugged";
+            onEl.style.background = live.online ? "rgba(34,197,94,0.16)" : "rgba(239,68,68,0.18)";
+            onEl.style.color = live.online ? "#86efac" : "#fca5a5";
+          }
+        });
+
+        drawChart(st.interfaces || []);
+      } catch (e) {}
+    }
+
+    loadInterfaces().then(() => {
+      pollStatus();
+      setInterval(pollStatus, 1000);
+    });
+  </script>
+</body>
+</html>
