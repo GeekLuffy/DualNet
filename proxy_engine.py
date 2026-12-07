@@ -295,97 +295,30 @@ class DualNetSocks5Server:
                 pass
             raise
 
+    async def _open_balanced_connection(self, target_host: str, target_port: int):
+        """Try enabled interfaces in weighted order and return (reader, writer, iface) or (None, None, None)."""
+        for iface in self.next_interface_order():
+            try:
+                remote_reader, remote_writer = await self.connect_via_interface(target_host, target_port, iface)
+                iface.active_conns += 1
+                iface.total_conns += 1
+                return remote_reader, remote_writer, iface
+            except Exception:
+                iface.failures += 1
+                continue
+        return None, None, None
+
     async def handle_client(self, client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter):
         remote_writer = None
         chosen_iface = None
         udp_relay: UdpAssociateRelay | None = None
         try:
-            header = await asyncio.wait_for(client_reader.readexactly(2), timeout=10.0)
-            ver, nmethods = header[0], header[1]
-            if ver != 5:
-                client_writer.close()
-                return
-            methods = await asyncio.wait_for(client_reader.readexactly(nmethods), timeout=10.0)
-            if 0 not in methods:
-                client_writer.write(b"\x05\xff")
-                await client_writer.drain()
-                client_writer.close()
-                return
-
-            client_writer.write(b"\x05\x00")
-            await client_writer.drain()
-
-            req = await asyncio.wait_for(client_reader.readexactly(4), timeout=10.0)
-            ver, cmd, _, atyp = req
-            if ver != 5:
-                client_writer.close()
-                return
-
-            if atyp == 1:
-                target_host = socket.inet_ntoa(await asyncio.wait_for(client_reader.readexactly(4), timeout=10.0))
-            elif atyp == 3:
-                dlen = (await asyncio.wait_for(client_reader.readexactly(1), timeout=10.0))[0]
-                target_host = (await asyncio.wait_for(client_reader.readexactly(dlen), timeout=10.0)).decode("utf-8", errors="replace")
-            elif atyp == 4:
-                raw_ip6 = await asyncio.wait_for(client_reader.readexactly(16), timeout=10.0)
-                target_host = socket.inet_ntop(socket.AF_INET6, raw_ip6)
+            first_byte = await asyncio.wait_for(client_reader.readexactly(1), timeout=10.0)
+            if first_byte == b"\x05":
+                remote_writer, chosen_iface, udp_relay = await self._handle_socks5(client_reader, client_writer)
             else:
-                client_writer.write(b"\x05\x08\x00\x01\x00\x00\x00\x00\x00\x00")
-                await client_writer.drain()
                 client_writer.close()
                 return
-
-            target_port = struct.unpack("!H", await asyncio.wait_for(client_reader.readexactly(2), timeout=10.0))[0]
-
-            if cmd == 3:  # UDP ASSOCIATE
-                udp_relay = UdpAssociateRelay(self)
-                self.udp_relays.add(udp_relay)
-                udp_port = await udp_relay.start()
-                reply = b"\x05\x00\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack("!H", udp_port)
-                client_writer.write(reply)
-                await client_writer.drain()
-                while await client_reader.read(1024):
-                    pass
-                return
-
-            if cmd != 1:
-                client_writer.write(b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00")
-                await client_writer.drain()
-                client_writer.close()
-                return
-
-            if atyp == 4:
-                client_writer.write(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00")
-                await client_writer.drain()
-                client_writer.close()
-                return
-
-            remote_reader = None
-            for iface in self.next_interface_order():
-                try:
-                    remote_reader, remote_writer = await self.connect_via_interface(target_host, target_port, iface)
-                    chosen_iface = iface
-                    break
-                except Exception:
-                    iface.failures += 1
-                    continue
-
-            if remote_reader is None or remote_writer is None or chosen_iface is None:
-                client_writer.write(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00")
-                await client_writer.drain()
-                client_writer.close()
-                return
-
-            chosen_iface.active_conns += 1
-            chosen_iface.total_conns += 1
-
-            client_writer.write(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
-            await client_writer.drain()
-
-            t1 = asyncio.create_task(self.pipe(client_reader, remote_writer, chosen_iface, is_rx=False))
-            t2 = asyncio.create_task(self.pipe(remote_reader, client_writer, chosen_iface, is_rx=True))
-            await asyncio.gather(t1, t2, return_exceptions=True)
-
         except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionResetError, OSError):
             pass
         finally:
@@ -399,6 +332,80 @@ class DualNetSocks5Server:
                         w.close()
                     except Exception:
                         pass
+
+    async def _handle_socks5(
+        self, client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter
+    ):
+        remote_writer = None
+        chosen_iface = None
+        udp_relay: UdpAssociateRelay | None = None
+
+        nmethods = (await asyncio.wait_for(client_reader.readexactly(1), timeout=10.0))[0]
+        methods = await asyncio.wait_for(client_reader.readexactly(nmethods), timeout=10.0)
+        if 0 not in methods:
+            client_writer.write(b"\x05\xff")
+            await client_writer.drain()
+            return None, None, None
+
+        client_writer.write(b"\x05\x00")
+        await client_writer.drain()
+
+        req = await asyncio.wait_for(client_reader.readexactly(4), timeout=10.0)
+        ver, cmd, _, atyp = req
+        if ver != 5:
+            return None, None, None
+
+        if atyp == 1:
+            target_host = socket.inet_ntoa(await asyncio.wait_for(client_reader.readexactly(4), timeout=10.0))
+        elif atyp == 3:
+            dlen = (await asyncio.wait_for(client_reader.readexactly(1), timeout=10.0))[0]
+            target_host = (await asyncio.wait_for(client_reader.readexactly(dlen), timeout=10.0)).decode(
+                "utf-8", errors="replace"
+            )
+        elif atyp == 4:
+            raw_ip6 = await asyncio.wait_for(client_reader.readexactly(16), timeout=10.0)
+            target_host = socket.inet_ntop(socket.AF_INET6, raw_ip6)
+        else:
+            client_writer.write(b"\x05\x08\x00\x01\x00\x00\x00\x00\x00\x00")
+            await client_writer.drain()
+            return None, None, None
+
+        target_port = struct.unpack("!H", await asyncio.wait_for(client_reader.readexactly(2), timeout=10.0))[0]
+
+        if cmd == 3:  # UDP ASSOCIATE
+            udp_relay = UdpAssociateRelay(self)
+            self.udp_relays.add(udp_relay)
+            udp_port = await udp_relay.start()
+            reply = b"\x05\x00\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack("!H", udp_port)
+            client_writer.write(reply)
+            await client_writer.drain()
+            while await client_reader.read(1024):
+                pass
+            return None, None, udp_relay
+
+        if cmd != 1:
+            client_writer.write(b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00")
+            await client_writer.drain()
+            return None, None, None
+
+        if atyp == 4:
+            client_writer.write(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00")
+            await client_writer.drain()
+            return None, None, None
+
+        remote_reader, remote_writer, chosen_iface = await self._open_balanced_connection(target_host, target_port)
+        if remote_reader is None or remote_writer is None or chosen_iface is None:
+            client_writer.write(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00")
+            await client_writer.drain()
+            return None, None, None
+
+        client_writer.write(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+        await client_writer.drain()
+
+        t1 = asyncio.create_task(self.pipe(client_reader, remote_writer, chosen_iface, is_rx=False))
+        t2 = asyncio.create_task(self.pipe(remote_reader, client_writer, chosen_iface, is_rx=True))
+        await asyncio.gather(t1, t2, return_exceptions=True)
+        return remote_writer, chosen_iface, None
 
 
 class ProxyController:
