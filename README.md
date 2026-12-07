@@ -8,13 +8,14 @@ A zero-dependency, local **SOCKS5 (TCP + UDP) & HTTP/HTTPS** load-balancing prox
 - **Cross-Platform Adapter Detection:** Auto-detects active IPv4 adapters on **Windows** (with a zero-subprocess `iphlpapi` IPv4 change cache), **Linux** (`ip -j -4 addr show`), and **macOS** (`ifconfig`), flagging virtual/VPN adapters automatically.
 - **USB Hot-Plug Recovery:** Automatically detects when a USB-tethered phone disconnects/reconnects with a new IP and re-binds TCP/UDP sockets.
 - **Per-Adapter Data Caps & Live Weights (`1x–5x`):** Set a GB cap per adapter (auto-disables the link when reached) and adjust weights live without restarting the proxy.
-- **Saved Settings:** Persists port, enabled adapters, weights, and caps to `config.json`.
+- **Health-Aware Failover & Low-RAM Tuning:** Sets `TCP_NODELAY`, uses 256 KB pipe buffers with a 120s idle reaper, and applies exponential cooldown on failing interfaces.
+- **Headless CLI & Saved Settings:** Run with `--headless` on servers/terminals, or use the web dashboard with `config.json` persistence.
 - **Zero Runtime Dependencies:** Built purely on Python 3.11+ standard library (`asyncio`, `http.server`, `socket`).
 
 ## Quick Start
 
 1. Connect your network interfaces (e.g., Wi-Fi/Ethernet + Phone USB Tethering). Disconnect any conflicting VPN clients.
-2. Run `Start_DualNet.bat` (Windows) or `python app.py`.
+2. Run `Start_DualNet.bat` (Windows) or `python app.py` (or `python app.py --headless` for CLI-only mode).
 3. Your browser opens `http://127.0.0.1:8787`.
 4. Enable the adapters you want to combine, adjust weights/data caps if needed, and click **Start Proxy**.
 5. Point your app to `127.0.0.1:1080` (SOCKS5 or HTTP).
