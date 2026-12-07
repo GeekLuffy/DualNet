@@ -238,6 +238,9 @@
     let proxyRunning = false;
     let history = {}; // ip -> array of last 60 rx_mbps values
 
+    let configLoaded = false;
+    let updateTimer = null;
+
     function fmtBytes(bytes) {
       if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + " KB";
       if (bytes < 1024 ** 3) return (bytes / (1024 ** 2)).toFixed(1) + " MB";
@@ -245,6 +248,28 @@
     }
 
     async function loadInterfaces() {
+      if (!configLoaded) {
+        try {
+          const cfgRes = await fetch("/api/config");
+          const cfg = await cfgRes.json();
+          if (cfg.port) {
+            document.getElementById("portInput").value = cfg.port;
+            document.getElementById("chipPort").textContent = cfg.port;
+          }
+          if (cfg.interfaces) {
+            for (const [name, saved] of Object.entries(cfg.interfaces)) {
+              selectedState[name] = {
+                enabled: Boolean(saved.enabled),
+                weight: parseInt(saved.weight || 1, 10),
+                max_gb: parseFloat(saved.max_gb || 0),
+                label: name,
+              };
+            }
+          }
+          configLoaded = true;
+        } catch (e) {}
+      }
+
       const res = await fetch("/api/interfaces");
       const data = await res.json();
       detected = data.interfaces || [];
@@ -334,14 +359,39 @@
       renderInterfaces();
     }
 
+    function scheduleLiveUpdate() {
+      clearTimeout(updateTimer);
+      updateTimer = setTimeout(async () => {
+        const chosen = detected
+          .filter(i => selectedState[i.name] && selectedState[i.name].enabled)
+          .map(i => ({
+            ip: i.ip,
+            name: i.name,
+            label: i.name,
+            weight: selectedState[i.name].weight,
+            max_gb: selectedState[i.name].max_gb || 0,
+          }));
+        const port = parseInt(document.getElementById("portInput").value, 10) || 1080;
+        try {
+          await fetch("/api/update", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ interfaces: chosen, port, config_state: selectedState }),
+          });
+        } catch (e) {}
+      }, 250);
+    }
+
     function setWeight(name, idx, val) {
       if (selectedState[name]) selectedState[name].weight = parseInt(val, 10);
       const el = document.getElementById("wval-" + idx);
       if (el) el.textContent = val + "x";
+      scheduleLiveUpdate();
     }
 
     function setCap(name, val) {
       if (selectedState[name]) selectedState[name].max_gb = Math.max(0, parseFloat(val) || 0);
+      scheduleLiveUpdate();
     }
 
     async function testIface(ip, idx) {
@@ -397,7 +447,7 @@
       const res = await fetch("/api/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ interfaces: chosen, port }),
+        body: JSON.stringify({ interfaces: chosen, port, config_state: selectedState }),
       });
       const data = await res.json();
       btn.disabled = false;
