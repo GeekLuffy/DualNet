@@ -3,6 +3,7 @@ with automatic USB/cable hot-plug IP recovery.
 """
 
 import asyncio
+from collections import deque
 import socket
 import struct
 import sys
@@ -35,6 +36,7 @@ class InterfaceStats:
     failures: int = 0
     consecutive_failures: int = 0
     cooldown_until: float = 0.0
+    _cap_logged: bool = False
 
     @property
     def cap_reached(self) -> bool:
@@ -195,9 +197,17 @@ class DualNetSocks5Server:
         self.listen_port = listen_port
         self.interfaces = interfaces
         self.udp_relays: set[UdpAssociateRelay] = set()
+        self.events: deque[dict] = deque(maxlen=60)
         self._rr_pool: list[int] = []
         self._rr_cursor = 0
         self._build_rr_pool()
+
+    def record_event(self, kind: str, message: str):
+        self.events.append({
+            "ts": time.strftime("%H:%M:%S"),
+            "kind": kind,
+            "message": message,
+        })
 
     def _build_rr_pool(self):
         pool: list[int] = []
@@ -305,6 +315,7 @@ class DualNetSocks5Server:
                 if match is None:
                     if iface.online:
                         iface.online = False
+                        self.record_event("warn", f"{iface.label} unplugged or offline")
                         for relay in list(self.udp_relays):
                             await relay.bind_interface_socket(iface)
                 else:
@@ -315,6 +326,7 @@ class DualNetSocks5Server:
                     if ip_changed:
                         iface.consecutive_failures = 0
                         iface.cooldown_until = 0.0
+                        self.record_event("info", f"{iface.label} online at {iface.ip}")
                         for relay in list(self.udp_relays):
                             await relay.bind_interface_socket(iface)
 
@@ -335,6 +347,9 @@ class DualNetSocks5Server:
                     iface.rx_bytes += len(data)
                 else:
                     iface.tx_bytes += len(data)
+                if iface.cap_reached and not iface._cap_logged:
+                    iface._cap_logged = True
+                    self.record_event("warn", f"{iface.label} reached data cap")
                 writer.write(data)
                 await writer.drain()
         except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, asyncio.TimeoutError, OSError):
@@ -401,6 +416,8 @@ class DualNetSocks5Server:
                 if iface.consecutive_failures >= 3:
                     backoff = min(15.0, float(2 ** (iface.consecutive_failures - 2)))
                     iface.cooldown_until = time.monotonic() + backoff
+                    if iface.consecutive_failures == 3:
+                        self.record_event("warn", f"{iface.label} entered {int(backoff)}s failure cooldown")
                 continue
         return None, None, None
 
@@ -603,6 +620,7 @@ class ProxyController:
         self.started_at: float | None = None
         self.last_error: str | None = None
         self._last_sample_time = time.monotonic()
+        self.telemetry_log: deque[dict] = deque(maxlen=3600)
 
     def start(self, interfaces_cfg: list[dict], host: str = "127.0.0.1", port: int = 1080) -> dict:
         self.stop()
@@ -637,6 +655,10 @@ class ProxyController:
             self._loop = loop
             self._stop_event = asyncio.Event()
             self._server_logic = DualNetSocks5Server(self.listen_host, self.listen_port, stats)
+            self.telemetry_log.clear()
+            self._server_logic.record_event(
+                "info", f"Proxy started on {self.listen_host}:{self.listen_port} ({len(stats)} adapters)"
+            )
 
             async def serve():
                 try:
@@ -704,6 +726,7 @@ class ProxyController:
                 "total_rx_mbs": 0.0,
                 "total_active_conns": 0,
                 "interfaces": [],
+                "events": [],
                 "error": self.last_error,
             }
 
@@ -731,10 +754,12 @@ class ProxyController:
                 "ip": iface.ip,
                 "name": iface.name,
                 "label": iface.label,
+                "enabled": iface.enabled,
                 "online": iface.online,
                 "weight": iface.weight,
                 "cap_bytes": iface.cap_bytes,
                 "cap_reached": iface.cap_reached,
+                "cooldown_sec": max(0.0, round(iface.cooldown_until - now, 1)),
                 "rx_mbps": iface.rx_mbps,
                 "tx_mbps": iface.tx_mbps,
                 "rx_bytes": iface.rx_bytes,
@@ -742,6 +767,16 @@ class ProxyController:
                 "active_conns": iface.active_conns,
                 "total_conns": iface.total_conns,
                 "failures": iface.failures,
+            })
+
+        ts_str = time.strftime("%Y-%m-%d %H:%M:%S")
+        for item in iface_list:
+            self.telemetry_log.append({
+                "timestamp": ts_str,
+                "total_rx_mbps": round(total_rx_mbps, 2),
+                "total_tx_mbps": round(total_tx_mbps, 2),
+                "total_active_conns": total_active_conns,
+                **item,
             })
 
         return {
@@ -754,5 +789,14 @@ class ProxyController:
             "total_rx_mbs": round(total_rx_mbs, 2),
             "total_active_conns": total_active_conns,
             "interfaces": iface_list,
+            "events": list(self._server_logic.events),
             "error": self.last_error,
         }
+
+    def export_csv(self) -> str:
+        header = "timestamp,interface,ip,rx_mbps,tx_mbps,rx_bytes,tx_bytes,active_conns,failures,total_rx_mbps,total_tx_mbps\n"
+        rows = [
+            f"{r['timestamp']},{r['label']},{r['ip']},{r['rx_mbps']},{r['tx_mbps']},{r['rx_bytes']},{r['tx_bytes']},{r['active_conns']},{r['failures']},{r['total_rx_mbps']},{r['total_tx_mbps']}"
+            for r in self.telemetry_log
+        ]
+        return header + "\n".join(rows) + ("\n" if rows else "")

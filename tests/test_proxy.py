@@ -352,6 +352,20 @@ class TestDualNetSocks5(unittest.IsolatedAsyncioTestCase):
         picks_after = [proxy.next_interface_order()[0].name for _ in range(2)]
         self.assertEqual(set(picks_after), {"Primary", "Secondary"})
 
+    async def test_event_log_and_csv_export(self):
+        from proxy_engine import ProxyController
+        ctrl = ProxyController()
+        res = ctrl.start([{"ip": "127.0.0.1", "name": "Loop", "label": "Loop", "weight": 1}], port=0)
+        try:
+            self.assertTrue(res["ok"])
+            st = ctrl.get_status()
+            self.assertTrue(any("Proxy started" in e["message"] for e in st["events"]))
+            csv_out = ctrl.export_csv()
+            self.assertIn("timestamp,interface,ip,rx_mbps", csv_out)
+            self.assertIn("Loop,127.0.0.1", csv_out)
+        finally:
+            ctrl.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

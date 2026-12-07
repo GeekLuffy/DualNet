@@ -119,6 +119,19 @@ class DualNetHandler(BaseHTTPRequestHandler):
             self._send_json(_load_config())
             return
 
+        if path == "/api/export.csv":
+            csv_data = controller.export_csv().encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="dualnet_telemetry.csv"')
+            self.send_header("Content-Length", str(len(csv_data)))
+            self.end_headers()
+            try:
+                self.wfile.write(csv_data)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                pass
+            return
+
         self.send_error(404, "Not found")
 
     def do_POST(self):

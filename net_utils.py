@@ -205,18 +205,30 @@ def detect_interfaces(use_cache: bool = False) -> list[DetectedInterface]:
     return []
 
 
-def test_interface_connectivity(ip: str) -> dict:
-    """Test TCP latency (1.1.1.1:443) and fetch public IPv4 bound to a specific local IP."""
-    t0 = time.perf_counter()
-    try:
-        with socket.create_connection(("1.1.1.1", 443), timeout=4.0, source_address=(ip, 0)):
-            latency_ms = round((time.perf_counter() - t0) * 1000, 1)
-    except Exception as exc:
-        return {"ok": False, "ip": ip, "error": str(exc), "latency_ms": None, "public_ip": None}
+def test_interface_connectivity(ip: str, samples: int = 3) -> dict:
+    """Test multi-sample TCP latency + jitter (1.1.1.1:443) and fetch public IPv4."""
+    rtts: list[float] = []
+    last_err = ""
+    for _ in range(max(1, samples)):
+        t0 = time.perf_counter()
+        try:
+            with socket.create_connection(("1.1.1.1", 443), timeout=3.5, source_address=(ip, 0)):
+                rtts.append((time.perf_counter() - t0) * 1000.0)
+        except Exception as exc:
+            last_err = str(exc)
+
+    if not rtts:
+        return {"ok": False, "ip": ip, "error": last_err, "latency_ms": None, "jitter_ms": None, "public_ip": None}
+
+    latency_ms = round(sum(rtts) / len(rtts), 1)
+    if len(rtts) >= 2:
+        diffs = [abs(rtts[i] - rtts[i - 1]) for i in range(1, len(rtts))]
+        jitter_ms = round(sum(diffs) / len(diffs), 1)
+    else:
+        jitter_ms = 0.0
 
     public_ip = None
     try:
-        # Quick HTTP GET to api.ipify.org bound to this interface IP
         with socket.create_connection(("api.ipify.org", 80), timeout=4.0, source_address=(ip, 0)) as s:
             req = b"GET / HTTP/1.1\r\nHost: api.ipify.org\r\nConnection: close\r\n\r\n"
             s.sendall(req)
@@ -236,5 +248,6 @@ def test_interface_connectivity(ip: str) -> dict:
         "ok": True,
         "ip": ip,
         "latency_ms": latency_ms,
+        "jitter_ms": jitter_ms,
         "public_ip": public_ip,
     }
