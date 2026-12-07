@@ -2,6 +2,8 @@
 
 mod net;
 mod proxy;
+mod sysproxy;
+mod tun;
 
 use net::{detect_interfaces, test_interface_connectivity, DetectedInterface, ProbeResult};
 use proxy::{InterfaceConfigInput, ProxyController, ProxyStatus};
@@ -30,6 +32,10 @@ struct SavedConfig {
     port: u16,
     #[serde(default)]
     auto_weight: bool,
+    #[serde(default)]
+    tun_mode: bool,
+    #[serde(default)]
+    sys_proxy: bool,
     interfaces: HashMap<String, SavedAdapter>,
 }
 
@@ -38,6 +44,8 @@ impl Default for SavedConfig {
         Self {
             port: 1080,
             auto_weight: false,
+            tun_mode: false,
+            sys_proxy: false,
             interfaces: HashMap::new(),
         }
     }
@@ -80,16 +88,22 @@ async fn start_proxy(
     interfaces: Vec<InterfaceConfigInput>,
     port: u16,
     auto_weight: Option<bool>,
+    tun_mode: Option<bool>,
+    sys_proxy: Option<bool>,
     config_state: Option<HashMap<String, SavedAdapter>>,
 ) -> Result<u16, String> {
     let aw = auto_weight.unwrap_or(false);
-    let actual_port = state.controller.start(interfaces, port, aw).await?;
+    let tm = tun_mode.unwrap_or(false);
+    let sp = sys_proxy.unwrap_or(false);
+    let actual_port = state.controller.start(interfaces, port, aw, tm, sp).await?;
     if let Some(map) = config_state {
         save_config_file(
             &state.config_path,
             &SavedConfig {
                 port: actual_port,
                 auto_weight: aw,
+                tun_mode: tm,
+                sys_proxy: sp,
                 interfaces: map,
             },
         );
@@ -117,6 +131,8 @@ fn update_config(
             &SavedConfig {
                 port,
                 auto_weight: auto_weight.unwrap_or(prev.auto_weight),
+                tun_mode: prev.tun_mode,
+                sys_proxy: prev.sys_proxy,
                 interfaces: map,
             },
         );

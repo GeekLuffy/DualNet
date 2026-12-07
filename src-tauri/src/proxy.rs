@@ -1,4 +1,6 @@
-use crate::net::{connect_bound_tokio, detect_interfaces};
+use crate::net::{bind_udp_bound, connect_bound_tokio, detect_interfaces};
+use crate::sysproxy::{enable_system_proxy, is_system_proxy_active, restore_system_proxy};
+use crate::tun::{start_tun, TunHandle};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -60,6 +62,8 @@ pub struct ProxyStatus {
     pub host: String,
     pub port: u16,
     pub auto_weight: bool,
+    pub tun_mode: bool,
+    pub sys_proxy: bool,
     pub uptime_sec: u64,
     pub total_rx_mbps: f64,
     pub total_tx_mbps: f64,
@@ -179,7 +183,7 @@ impl InterfaceState {
             .or_else(|| self.current_ip().filter(|ip| ip.is_ipv6()))
     }
 
-    fn bind_addr_for(&self, target: SocketAddr) -> Option<IpAddr> {
+    pub(crate) fn bind_addr_for(&self, target: SocketAddr) -> Option<IpAddr> {
         match target {
             SocketAddr::V4(_) => self.current_ip().filter(|ip| ip.is_ipv4()),
             SocketAddr::V6(_) => self.current_ipv6().filter(|ip| ip.is_ipv6()),
@@ -354,7 +358,7 @@ impl ServerCore {
         ordered
     }
 
-    async fn open_balanced_connection(&self, targets: &[SocketAddr]) -> Option<(TcpStream, Arc<InterfaceState>)> {
+    pub(crate) async fn open_balanced_connection(&self, targets: &[SocketAddr]) -> Option<(TcpStream, Arc<InterfaceState>)> {
         for iface in self.next_interface_order() {
             let Some((local_ip, remote)) = targets
                 .iter()
@@ -388,9 +392,13 @@ impl ServerCore {
         None
     }
 
-    async fn pipe_bidirectional(&self, mut client: TcpStream, mut remote: TcpStream, iface: Arc<InterfaceState>) {
-        let (mut cr, mut cw) = client.split();
-        let (mut rr, mut rw) = remote.split();
+    pub(crate) async fn pipe_bidirectional<C, R>(&self, mut client: C, mut remote: R, iface: Arc<InterfaceState>)
+    where
+        C: AsyncReadExt + AsyncWriteExt + Unpin,
+        R: AsyncReadExt + AsyncWriteExt + Unpin,
+    {
+        let (mut cr, mut cw) = tokio::io::split(&mut client);
+        let (mut rr, mut rw) = tokio::io::split(&mut remote);
 
         let core_ref = self;
         let tx_fut = async {
@@ -581,7 +589,7 @@ async fn rebind_udp_sockets(
         if already_bound {
             continue;
         }
-        if let Ok(rs) = UdpSocket::bind(SocketAddr::new(ip, 0)).await {
+        if let Ok(rs) = bind_udp_bound(ip) {
             let rs = Arc::new(rs);
             let rs_task = rs.clone();
             let cs = client_sock.clone();
@@ -843,6 +851,8 @@ async fn handle_http(first_byte: u8, client: TcpStream, core: Arc<ServerCore>) {
 
 pub struct ProxyController {
     core: Mutex<Option<Arc<ServerCore>>>,
+    tun_handle: Mutex<Option<TunHandle>>,
+    tun_mode: AtomicBool,
     running: AtomicBool,
     port: Mutex<u16>,
     started_at: Mutex<Option<Instant>>,
@@ -855,6 +865,8 @@ impl ProxyController {
     pub fn new() -> Self {
         Self {
             core: Mutex::new(None),
+            tun_handle: Mutex::new(None),
+            tun_mode: AtomicBool::new(false),
             running: AtomicBool::new(false),
             port: Mutex::new(1080),
             started_at: Mutex::new(None),
@@ -864,7 +876,14 @@ impl ProxyController {
         }
     }
 
-    pub async fn start(&self, configs: Vec<InterfaceConfigInput>, port: u16, auto_weight: bool) -> Result<u16, String> {
+    pub async fn start(
+        &self,
+        configs: Vec<InterfaceConfigInput>,
+        port: u16,
+        auto_weight: bool,
+        tun_mode: bool,
+        sys_proxy: bool,
+    ) -> Result<u16, String> {
         self.stop();
         if configs.is_empty() {
             return Err("Select at least one network interface.".into());
@@ -877,7 +896,29 @@ impl ProxyController {
         let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
 
         let core = ServerCore::new(&configs, auto_weight);
-        core.record_event("info", format!("Engine started on 127.0.0.1:{actual_port} ({} uplinks)", configs.len()));
+        if tun_mode {
+            match start_tun(core.clone()) {
+                Ok(handle) => {
+                    *self.tun_handle.lock().unwrap() = Some(handle);
+                }
+                Err(err) => {
+                    return Err(err);
+                }
+            }
+        } else if sys_proxy {
+            enable_system_proxy(actual_port)?;
+            core.record_event("info", format!("Windows System Proxy set to 127.0.0.1:{actual_port}"));
+        }
+
+        self.tun_mode.store(tun_mode, Ordering::SeqCst);
+        core.record_event(
+            "info",
+            format!(
+                "Engine started ({}) on 127.0.0.1:{actual_port} ({} uplinks)",
+                if tun_mode { "SYSTEM TUN" } else { "PROXY" },
+                configs.len()
+            ),
+        );
 
         *self.core.lock().unwrap() = Some(core.clone());
         *self.port.lock().unwrap() = actual_port;
@@ -948,6 +989,9 @@ impl ProxyController {
     }
 
     pub fn stop(&self) {
+        restore_system_proxy();
+        *self.tun_handle.lock().unwrap() = None;
+        self.tun_mode.store(false, Ordering::SeqCst);
         if self.running.swap(false, Ordering::SeqCst) {
             if let Some(core) = self.core.lock().unwrap().take() {
                 core.shutdown.notify_waiters();
@@ -980,6 +1024,8 @@ impl ProxyController {
                 host: "127.0.0.1".into(),
                 port,
                 auto_weight: false,
+                tun_mode: false,
+                sys_proxy: is_system_proxy_active(),
                 uptime_sec: 0,
                 total_rx_mbps: 0.0,
                 total_tx_mbps: 0.0,
@@ -998,6 +1044,8 @@ impl ProxyController {
                 host: "127.0.0.1".into(),
                 port,
                 auto_weight: false,
+                tun_mode: false,
+                sys_proxy: is_system_proxy_active(),
                 uptime_sec: 0,
                 total_rx_mbps: 0.0,
                 total_tx_mbps: 0.0,
@@ -1123,6 +1171,8 @@ impl ProxyController {
             host: "127.0.0.1".into(),
             port,
             auto_weight,
+            tun_mode: self.tun_mode.load(Ordering::Relaxed),
+            sys_proxy: is_system_proxy_active(),
             uptime_sec,
             total_rx_mbps: (total_rx_mbps * 100.0).round() / 100.0,
             total_tx_mbps: (total_tx_mbps * 100.0).round() / 100.0,
@@ -1196,6 +1246,8 @@ mod tests {
                 ],
                 0,
                 false,
+                false,
+                false,
             )
             .await
             .unwrap();
@@ -1233,7 +1285,7 @@ mod tests {
         let echo = spawn_tcp_echo().await;
         let ctrl = ProxyController::new();
         let port = ctrl
-            .start(vec![mk_cfg("127.0.0.1", "LinkA", 1, None, true)], 0, false)
+            .start(vec![mk_cfg("127.0.0.1", "LinkA", 1, None, true)], 0, false, false, false)
             .await
             .unwrap();
 
@@ -1262,6 +1314,8 @@ mod tests {
                     mk_cfg("127.0.0.1", "Backup", 1, Some(0), true),
                 ],
                 0,
+                false,
+                false,
                 false,
             )
             .await
@@ -1295,6 +1349,8 @@ mod tests {
                     mk_cfg("127.0.0.1", "B", 1, None, true),
                 ],
                 0,
+                false,
+                false,
                 false,
             )
             .await
@@ -1339,7 +1395,7 @@ mod tests {
         let ctrl = ProxyController::new();
         let mut cfg = mk_cfg("127.0.0.1", "DualStack", 1, None, true);
         cfg.ipv6 = Some("::1".into());
-        let port = ctrl.start(vec![cfg], 0, false).await.unwrap();
+        let port = ctrl.start(vec![cfg], 0, false, false, false).await.unwrap();
 
         let mut s = TcpStream::connect(format!("127.0.0.1:{port}")).await.unwrap();
         s.write_all(b"\x05\x01\x00").await.unwrap();
@@ -1375,7 +1431,7 @@ mod tests {
 
         let ctrl = ProxyController::new();
         let port = ctrl
-            .start(vec![mk_cfg("127.0.0.1", "Primary", 1, None, false)], 0, false)
+            .start(vec![mk_cfg("127.0.0.1", "Primary", 1, None, false)], 0, false, false, false)
             .await
             .unwrap();
 

@@ -25,6 +25,7 @@ const VIRTUAL_KEYWORDS: &[&str] = &[
 #[derive(Debug, Clone, Serialize)]
 pub struct DetectedInterface {
     pub name: String,
+    pub index: u32,
     pub ip: String,
     pub ipv6: Option<String>,
     pub description: String,
@@ -94,6 +95,7 @@ pub fn detect_interfaces() -> Vec<DetectedInterface> {
             })
             .or_insert(DetectedInterface {
                 name: iface.name.clone(),
+                index: iface.index,
                 ip: primary_ip,
                 ipv6: v6_addr,
                 description: iface.name,
@@ -111,12 +113,54 @@ pub fn detect_interfaces() -> Vec<DetectedInterface> {
     out
 }
 
+#[cfg(target_os = "windows")]
+pub fn bind_unicast_if_for_ip(sock: &Socket, local_ip: IpAddr) {
+    use std::os::windows::io::AsRawSocket;
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+    }
+    if let IpAddr::V4(v4) = local_ip {
+        let ip_s = v4.to_string();
+        if let Ok(ifaces) = NetworkInterface::show() {
+            for iface in ifaces {
+                if iface.addr.iter().any(|a| matches!(a, Addr::V4(x) if x.ip.to_string() == ip_s)) {
+                    let val = iface.index.to_be();
+                    unsafe {
+                        setsockopt(
+                            sock.as_raw_socket() as usize,
+                            0,  // IPPROTO_IP
+                            31, // IP_UNICAST_IF
+                            &val as *const u32 as *const u8,
+                            4,
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn bind_unicast_if_for_ip(_sock: &Socket, _local_ip: IpAddr) {}
+
+pub fn bind_udp_bound(local_ip: IpAddr) -> std::io::Result<tokio::net::UdpSocket> {
+    let domain = if local_ip.is_ipv4() { Domain::IPV4 } else { Domain::IPV6 };
+    let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
+    sock.set_nonblocking(true)?;
+    bind_unicast_if_for_ip(&sock, local_ip);
+    sock.bind(&SocketAddr::new(local_ip, 0).into())?;
+    tokio::net::UdpSocket::from_std(sock.into())
+}
+
 pub async fn connect_bound_tokio(local_ip: IpAddr, remote: SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
     let domain = Domain::for_address(remote);
     let sock = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
     sock.set_nonblocking(true)?;
     let _ = sock.set_nodelay(true);
     let _ = sock.set_keepalive(true);
+    bind_unicast_if_for_ip(&sock, local_ip);
     sock.bind(&SocketAddr::new(local_ip, 0).into())?;
 
     let tokio_sock = tokio::net::TcpSocket::from_std_stream(sock.into());
