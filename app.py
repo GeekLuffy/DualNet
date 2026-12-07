@@ -13,8 +13,50 @@ from proxy_engine import ProxyController
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
+CONFIG_FILE = BASE_DIR / "config.json"
 
 controller = ProxyController()
+
+
+def _load_config() -> dict:
+    if not CONFIG_FILE.exists():
+        return {"port": 1080, "interfaces": {}}
+    try:
+        data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {
+                "port": int(data.get("port", 1080)),
+                "interfaces": data.get("interfaces", {}) if isinstance(data.get("interfaces"), dict) else {},
+            }
+    except Exception:
+        pass
+    return {"port": 1080, "interfaces": {}}
+
+
+def _save_config(port: int, state_map: dict | None = None, interfaces_list: list[dict] | None = None):
+    cfg = _load_config()
+    cfg["port"] = int(port)
+    if isinstance(state_map, dict):
+        cfg["interfaces"] = state_map
+    elif isinstance(interfaces_list, list):
+        merged = dict(cfg.get("interfaces", {}))
+        for name in merged:
+            if isinstance(merged[name], dict):
+                merged[name]["enabled"] = False
+        for item in interfaces_list:
+            key = item.get("name") or item.get("label")
+            if not key:
+                continue
+            merged[key] = {
+                "enabled": True,
+                "weight": int(item.get("weight", 1)),
+                "max_gb": float(item.get("max_gb", 0) or 0),
+            }
+        cfg["interfaces"] = merged
+    try:
+        CONFIG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 
 
 class DualNetHandler(BaseHTTPRequestHandler):
@@ -69,6 +111,10 @@ class DualNetHandler(BaseHTTPRequestHandler):
             self._send_json(controller.get_status())
             return
 
+        if path == "/api/config":
+            self._send_json(_load_config())
+            return
+
         self.send_error(404, "Not found")
 
     def do_POST(self):
@@ -84,7 +130,17 @@ class DualNetHandler(BaseHTTPRequestHandler):
             port = int(body.get("port", 1080))
             host = str(body.get("host", "127.0.0.1"))
             res = controller.start(interfaces, host=host, port=port)
+            if res.get("ok"):
+                _save_config(port, state_map=body.get("config_state"), interfaces_list=interfaces)
             self._send_json(res, status=200 if res.get("ok") else 400)
+            return
+
+        if path == "/api/update":
+            interfaces = body.get("interfaces", [])
+            port = int(body.get("port", 1080))
+            _save_config(port, state_map=body.get("config_state"), interfaces_list=interfaces)
+            res = controller.update_config(interfaces) if controller.running else {"ok": True}
+            self._send_json(res)
             return
 
         if path == "/api/stop":
