@@ -200,8 +200,8 @@ fn export_csv(state: State<AppState>) -> String {
 }
 
 #[tauri::command]
-fn start_download(
-    state: State<AppState>,
+async fn start_download(
+    state: State<'_, AppState>,
     url: String,
     save_dir: Option<String>,
     interfaces: Vec<(String, String, u32)>,
@@ -300,8 +300,8 @@ fn remove_download(state: State<AppState>, id: u64) {
 }
 
 #[tauri::command]
-fn retry_download(
-    state: State<AppState>,
+async fn retry_download(
+    state: State<'_, AppState>,
     id: u64,
     save_dir: Option<String>,
     interfaces: Vec<(String, String, u32)>,

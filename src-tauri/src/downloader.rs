@@ -184,14 +184,19 @@ impl DownloadManager {
 
         self.tasks.lock().unwrap().push(task.clone());
 
-        tokio::spawn(async move {
+        let fut = async move {
             if let Err(err) = run_download_task(task.clone(), save_dir, interfaces).await {
                 if !task.cancelled.load(Ordering::SeqCst) {
                     *task.error.lock().unwrap() = Some(err);
                     *task.status.lock().unwrap() = "error".into();
                 }
             }
-        });
+        };
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(fut);
+        } else {
+            tauri::async_runtime::spawn(fut);
+        }
 
         Ok(id)
     }
@@ -219,16 +224,22 @@ async fn run_download_task(
     let _ = std::fs::create_dir_all(&save_dir);
 
     let probe_client = reqwest::Client::builder()
+        .user_agent("DualNet/2.0")
         .redirect(reqwest::redirect::Policy::limited(8))
+        .connect_timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
     let mut total_bytes: u64 = 0;
     let mut supports_range = false;
     let mut final_url = task.url.clone();
+    let mut disp_name: Option<String> = None;
 
     if let Ok(resp) = probe_client.head(&task.url).send().await {
         final_url = resp.url().to_string();
+        if let Some(cd) = resp.headers().get(reqwest::header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()) {
+            disp_name = parse_content_disposition(cd);
+        }
         if let Some(len) = resp.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok()) {
             total_bytes = len;
         }
@@ -252,6 +263,11 @@ async fn run_download_task(
             .await
         {
             final_url = resp.url().to_string();
+            if disp_name.is_none() {
+                if let Some(cd) = resp.headers().get(reqwest::header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()) {
+                    disp_name = parse_content_disposition(cd);
+                }
+            }
             if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
                 supports_range = true;
                 if let Some(cr) = resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()) {
@@ -269,7 +285,7 @@ async fn run_download_task(
         }
     }
 
-    let fname = infer_filename(&final_url);
+    let fname = disp_name.unwrap_or_else(|| infer_filename(&final_url));
     *task.filename.lock().unwrap() = fname.clone();
     let out_path = save_dir.join(&fname);
     *task.save_path.lock().unwrap() = out_path.to_string_lossy().to_string();
@@ -294,7 +310,10 @@ async fn run_download_task(
         let seg = task.segments.lock().unwrap()[0].clone();
         let ip: IpAddr = interfaces[0].1.parse().map_err(|_| "Invalid local IP".to_string())?;
         let client = reqwest::Client::builder()
+            .user_agent("DualNet/2.0")
             .local_address(ip)
+            .redirect(reqwest::redirect::Policy::limited(8))
+            .connect_timeout(std::time::Duration::from_secs(10))
             .build()
             .map_err(|e| format!("Client bind failed: {e}"))?;
         let resp = client.get(&final_url).send().await.map_err(|e| e.to_string())?;
@@ -344,11 +363,14 @@ async fn run_download_task(
             let u = final_url.clone();
             worker_handles.push(tokio::spawn(async move {
                 let client = reqwest::Client::builder()
+                    .user_agent("DualNet/2.0")
                     .local_address(local_ip)
                     .redirect(reqwest::redirect::Policy::limited(8))
+                    .connect_timeout(std::time::Duration::from_secs(10))
                     .build()
                     .map_err(|e| e.to_string())?;
 
+                let mut retries = 0u32;
                 loop {
                     if t.cancelled.load(Ordering::SeqCst) {
                         return Ok::<(), String>(());
@@ -357,12 +379,23 @@ async fn run_download_task(
                     let Some((start, end)) = next_range else {
                         return Ok(());
                     };
-                    let resp = client
+                    let resp = match client
                         .get(&u)
                         .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
                         .send()
                         .await
-                        .map_err(|e| e.to_string())?;
+                    {
+                        Ok(r) => r,
+                        Err(e) => {
+                            q.lock().unwrap().push_front((start, end));
+                            retries += 1;
+                            if retries <= 2 {
+                                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                                continue;
+                            }
+                            return Err(e.to_string());
+                        }
+                    };
 
                     if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT && !resp.status().is_success() {
                         q.lock().unwrap().push_front((start, end));
@@ -371,16 +404,35 @@ async fn run_download_task(
 
                     let mut stream = resp.bytes_stream();
                     let mut offset = start;
+                    let mut chunk_err = None;
                     while let Some(chunk) = stream.next().await {
                         if t.cancelled.load(Ordering::SeqCst) {
                             return Ok(());
                         }
-                        let bytes = chunk.map_err(|e| e.to_string())?;
-                        write_at(&f, offset, &bytes)?;
-                        let n = bytes.len() as u64;
-                        offset += n;
-                        s.bytes.fetch_add(n, Ordering::Relaxed);
-                        t.downloaded_bytes.fetch_add(n, Ordering::Relaxed);
+                        match chunk {
+                            Ok(bytes) => {
+                                write_at(&f, offset, &bytes)?;
+                                let n = bytes.len() as u64;
+                                offset += n;
+                                s.bytes.fetch_add(n, Ordering::Relaxed);
+                                t.downloaded_bytes.fetch_add(n, Ordering::Relaxed);
+                            }
+                            Err(e) => {
+                                chunk_err = Some(e.to_string());
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(err) = chunk_err {
+                        if offset <= end {
+                            q.lock().unwrap().push_front((offset, end));
+                        }
+                        retries += 1;
+                        if retries <= 2 {
+                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                            continue;
+                        }
+                        return Err(err);
                     }
                 }
             }));
@@ -418,6 +470,24 @@ fn write_at(file: &Arc<Mutex<std::fs::File>>, offset: u64, data: &[u8]) -> Resul
     f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
     f.write_all(data).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+fn parse_content_disposition(header: &str) -> Option<String> {
+    for part in header.split(';') {
+        let p = part.trim();
+        if let Some(rest) = p.strip_prefix("filename=").or_else(|| p.strip_prefix("FILENAME=")) {
+            let clean: String = rest
+                .trim_matches('"')
+                .trim_matches('\'')
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .collect();
+            if !clean.is_empty() {
+                return Some(clean);
+            }
+        }
+    }
+    None
 }
 
 pub fn default_download_dir() -> PathBuf {
