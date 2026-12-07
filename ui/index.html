@@ -73,6 +73,7 @@
       width: 58px; padding: 3px 6px; border-radius: 4px; border: 1px solid var(--line);
       background: var(--bg); color: var(--text); font-family: var(--mono); font-size: 11px;
     }
+    .port-in:disabled { opacity: 0.5; cursor: not-allowed; }
 
     button {
       border: none; cursor: pointer; font-family: var(--sans); font-weight: 600; font-size: 11px;
@@ -376,6 +377,7 @@
             <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">
               <span style="font-family:var(--mono);font-size:10px;color:var(--muted);">SAVE TO:</span>
               <input id="dlDir" type="text" placeholder="Default: ~/Downloads/DualNet" onchange="pushUpdate()" style="flex:1;padding:3px 7px;border-radius:4px;border:1px solid var(--line);background:var(--bg);color:var(--muted);font-family:var(--mono);font-size:10px;user-select:text;" />
+              <button class="btn-flat" style="padding:3px 8px;font-size:10px;" onclick="pickDlFolder()">Browse...</button>
             </div>
             <div id="dlList" style="display:flex;flex-direction:column;gap:6px;"></div>
           </div>
@@ -440,11 +442,16 @@
       copyText(`127.0.0.1:${p}`, el);
     }
     function syncPorts() {
-      const p = document.getElementById("portInput").value || 1080;
+      const inp = document.getElementById("portInput");
+      let p = parseInt(inp.value, 10);
+      if (isNaN(p) || p < 1024) p = 1024;
+      if (p > 65535) p = 65535;
+      inp.value = p;
       document.getElementById("chipPort").textContent = p;
       document.querySelectorAll(".p-port").forEach(e => e.textContent = p);
       document.getElementById("c-aria").textContent = `aria2c -x 16 -s 16 --all-proxy=http://127.0.0.1:${p} <URL>`;
       document.getElementById("c-yt").textContent = `yt-dlp --proxy socks5://127.0.0.1:${p} <URL>`;
+      if (configLoaded && !running) pushUpdate();
     }
     function setTab(t) {
       document.getElementById("tEv").classList.toggle("active", t === "ev");
@@ -519,6 +526,18 @@
         await invoke("open_downloads_folder", { saveDir: dir });
       } catch (e) {
         showToast("Open folder failed: " + e);
+      }
+    }
+    async function pickDlFolder() {
+      if (!invoke) return;
+      try {
+        const picked = await invoke("pick_downloads_folder");
+        if (picked) {
+          document.getElementById("dlDir").value = picked;
+          pushUpdate();
+        }
+      } catch (e) {
+        showToast("Folder picker failed: " + e);
       }
     }
     function renderBootBtn() {
@@ -1010,6 +1029,11 @@
         const led = document.getElementById("led");
         const stTxt = document.getElementById("stateText");
         const btn = document.getElementById("toggleBtn");
+        const portIn = document.getElementById("portInput");
+        if (portIn) {
+          portIn.disabled = !!st.running;
+          portIn.title = st.running ? "Stop engine to change port" : "Local SOCKS5/HTTP proxy port (1024-65535)";
+        }
         if (st.running) {
           led.classList.add("on");
           stTxt.textContent = st.tun_mode ? "TUN ACTIVE" : (st.sys_proxy ? `SYS :${st.port}` : `ACTIVE :${st.port}`);
