@@ -312,10 +312,10 @@
 
       <div class="bar-center">
         <div class="state-tag"><span id="led" class="led"></span><span id="stateText">STANDBY</span></div>
-        <div class="seg" title="Routing mode: Proxy only, Windows System Proxy, or System-Wide Wintun TUN (requires Admin)">
-          <button id="mProxy" class="active" onclick="setRouteMode('proxy')">PROXY</button>
-          <button id="mSys" onclick="setRouteMode('sys')">SYS PROXY</button>
-          <button id="mTun" onclick="setRouteMode('tun')">TUN</button>
+        <div class="seg" title="Choose how DualNet routes your traffic">
+          <button id="mProxy" class="active" onclick="setRouteMode('proxy')" title="Manual proxy (127.0.0.1:1080) for browsers, IDM, qBittorrent">APP PROXY</button>
+          <button id="mSys" onclick="setRouteMode('sys')" title="Automatically routes Chrome, Edge & Windows HTTP apps">SYSTEM</button>
+          <button id="mTun" onclick="setRouteMode('tun')" title="Routes all PC apps (Telegram, Steam, games) — requires Windows Admin">ALL APPS (TUN)</button>
         </div>
         <span id="endpointChip" class="endpoint" onclick="copyEndpoint(this)" title="Click to copy">127.0.0.1:<span id="chipPort">1080</span></span>
         <input id="portInput" class="port-in" type="number" value="1080" min="1024" max="65535" onchange="syncPorts()" />
@@ -358,11 +358,11 @@
         <div id="page-overview" class="page active">
           <aside class="rail">
             <div class="sec-head">
-              <span>UPLINKS (<span id="nicCount">0</span>)</span>
+              <span title="Detected network adapters on this PC">CONNECTIONS (<span id="nicCount">0</span>)</span>
               <div style="display:flex;gap:4px;">
-                <button class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="pingAll()">PING ALL</button>
-                <button class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="loadInterfaces()">REFRESH</button>
-                <button id="autoBtn" class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="toggleAutoWeight()" title="Auto-adjust uplink weights from live throughput">AUTO: OFF</button>
+                <button class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="pingAll()" title="Test latency & public IP on all enabled connections">TEST ALL</button>
+                <button class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="loadInterfaces()" title="Rescan network adapters">REFRESH</button>
+                <button id="autoBtn" class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="toggleAutoWeight()" title="Automatically balance speed share from live throughput">AUTO-BAL: OFF</button>
               </div>
             </div>
             <div id="nicList" class="rail-scroll"></div>
@@ -381,7 +381,7 @@
                 <div id="kUpSub" class="kpi-s">Combined Tx</div>
               </div>
               <div class="kpi">
-                <div class="kpi-k">Tunnels</div>
+                <div class="kpi-k">Active Connections</div>
                 <div id="kConns" class="kpi-v">0</div>
                 <div id="kFails" class="kpi-s">0 failures</div>
               </div>
@@ -455,7 +455,7 @@
           <div class="logs-grid">
             <section class="card">
               <div class="sec-head">
-                <span>ENGINE LOG</span>
+                <span>ACTIVITY LOG</span>
                 <div style="display:flex;gap:6px;">
                   <button class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="clearLog()">CLEAR</button>
                   <button class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="exportCsv()">EXPORT CSV</button>
@@ -922,7 +922,7 @@
             <div>
               <div class="nic-name">
                 <span>${d.name}</span>
-                <span class="badge" style="background:${d.is_virtual ? "rgba(245,158,11,0.14)" : "var(--surface-2)"};color:${d.is_virtual ? "var(--amber)" : "var(--muted)"}">${d.is_virtual ? "VIRT" : "PHYS"}</span>
+                <span class="badge" style="background:${d.is_virtual ? "rgba(245,158,11,0.14)" : "var(--surface-2)"};color:${d.is_virtual ? "var(--amber)" : "var(--muted)"}" title="${d.is_virtual ? "Virtual / VPN adapter" : "Physical network adapter"}">${d.is_virtual ? "VIRTUAL" : "HARDWARE"}</span>
                 <span class="badge" id="b-${idx}" style="background:${b.bg};color:${b.fg}">${b.t}</span>
               </div>
               <div class="nic-ip" id="ip-${idx}">${maskIp(live.ip || d.ip)}</div>
@@ -939,11 +939,11 @@
           </div>
           <div class="cap-bar ${live.cap_bytes > 0 ? "show" : ""}" id="cb-${idx}"><div class="cap-fill" id="cf-${idx}"></div></div>
           <div class="nic-ctrl">
-            <span>W:<strong id="wv-${idx}" style="color:var(--text)">${st.weight}x</strong></span>
+            <span title="Traffic share: higher number sends more connections through this link">Share:<strong id="wv-${idx}" style="color:var(--text)">${st.weight}x</strong></span>
             <input class="w-range" id="wr-${idx}" type="range" min="1" max="5" value="${st.weight}" ${autoWeight ? "disabled" : ""} oninput="setW('${d.name}', ${idx}, this.value)">
-            <span title="Data cap in GB (0 = unlimited)">GB:</span>
+            <span title="Data cap in GB (0 = unlimited)">Cap GB:</span>
             <input class="cap-in" type="number" min="0" step="0.5" value="${st.max_gb || 0}" title="Data cap in GB (0 = unlimited)" onchange="setC('${d.name}', this.value)">
-            <button class="btn-flat" style="padding:2px 7px;font-size:10px;" onclick="probe('${d.ip}', ${idx})">Ping</button>
+            <button class="btn-flat" style="padding:2px 7px;font-size:10px;" onclick="probe('${d.ip}', ${idx})" title="Measure latency & public IP">Test</button>
           </div>
           <div class="probe-out" id="pr-${idx}"></div>
         `;
@@ -997,7 +997,7 @@
     function renderAutoBtn() {
       const b = document.getElementById("autoBtn");
       if (!b) return;
-      b.textContent = autoWeight ? "AUTO: ON" : "AUTO: OFF";
+      b.textContent = autoWeight ? "AUTO-BAL: ON" : "AUTO-BAL: OFF";
       b.style.borderColor = autoWeight ? "var(--emerald)" : "var(--line)";
       b.style.color = autoWeight ? "var(--emerald)" : "var(--muted)";
       document.querySelectorAll(".w-range").forEach(r => { r.disabled = autoWeight; });
