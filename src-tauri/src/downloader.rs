@@ -1,0 +1,490 @@
+use futures_util::StreamExt;
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::fs::OpenOptions;
+use std::io::{Seek, SeekFrom, Write};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SegmentSnapshot {
+    pub label: String,
+    pub ip: String,
+    pub bytes: u64,
+    pub mbps: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadSnapshot {
+    pub id: u64,
+    pub url: String,
+    pub filename: String,
+    pub save_path: String,
+    pub total_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub speed_mbps: f64,
+    pub status: String,
+    pub error: Option<String>,
+    pub segments: Vec<SegmentSnapshot>,
+}
+
+struct SegmentState {
+    label: String,
+    ip: String,
+    bytes: AtomicU64,
+    last_bytes: AtomicU64,
+}
+
+struct DownloadTask {
+    id: u64,
+    url: String,
+    filename: Mutex<String>,
+    save_path: Mutex<String>,
+    total_bytes: AtomicU64,
+    downloaded_bytes: AtomicU64,
+    last_downloaded: AtomicU64,
+    last_sample: Mutex<Instant>,
+    status: Mutex<String>,
+    error: Mutex<Option<String>>,
+    cancelled: AtomicBool,
+    segments: Mutex<Vec<Arc<SegmentState>>>,
+}
+
+pub struct DownloadManager {
+    next_id: AtomicU64,
+    tasks: Mutex<Vec<Arc<DownloadTask>>>,
+}
+
+impl DownloadManager {
+    pub fn new() -> Self {
+        Self {
+            next_id: AtomicU64::new(1),
+            tasks: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn list(&self) -> Vec<DownloadSnapshot> {
+        let tasks = self.tasks.lock().unwrap().clone();
+        tasks
+            .into_iter()
+            .rev()
+            .map(|t| {
+                let mut last_t = t.last_sample.lock().unwrap();
+                let dt = last_t.elapsed().as_secs_f64().max(0.2);
+                *last_t = Instant::now();
+
+                let dl = t.downloaded_bytes.load(Ordering::Relaxed);
+                let prev = t.last_downloaded.swap(dl, Ordering::Relaxed);
+                let speed_mbps = if *t.status.lock().unwrap() == "downloading" {
+                    ((dl.saturating_sub(prev) as f64 * 8.0) / (dt * 1_000_000.0) * 100.0).round() / 100.0
+                } else {
+                    0.0
+                };
+
+                let segs = t
+                    .segments
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|s| {
+                        let b = s.bytes.load(Ordering::Relaxed);
+                        let pb = s.last_bytes.swap(b, Ordering::Relaxed);
+                        let mbps = if *t.status.lock().unwrap() == "downloading" {
+                            ((b.saturating_sub(pb) as f64 * 8.0) / (dt * 1_000_000.0) * 100.0).round() / 100.0
+                        } else {
+                            0.0
+                        };
+                        SegmentSnapshot {
+                            label: s.label.clone(),
+                            ip: s.ip.clone(),
+                            bytes: b,
+                            mbps,
+                        }
+                    })
+                    .collect();
+
+                DownloadSnapshot {
+                    id: t.id,
+                    url: t.url.clone(),
+                    filename: t.filename.lock().unwrap().clone(),
+                    save_path: t.save_path.lock().unwrap().clone(),
+                    total_bytes: t.total_bytes.load(Ordering::Relaxed),
+                    downloaded_bytes: dl,
+                    speed_mbps,
+                    status: t.status.lock().unwrap().clone(),
+                    error: t.error.lock().unwrap().clone(),
+                    segments: segs,
+                }
+            })
+            .collect()
+    }
+
+    pub fn cancel(&self, id: u64) {
+        let tasks = self.tasks.lock().unwrap();
+        if let Some(t) = tasks.iter().find(|t| t.id == id) {
+            t.cancelled.store(true, Ordering::SeqCst);
+            *t.status.lock().unwrap() = "cancelled".into();
+        }
+    }
+
+    pub fn start(&self, url: String, save_dir: PathBuf, interfaces: Vec<(String, String, u32)>) -> Result<u64, String> {
+        if url.trim().is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
+            return Err("Enter a valid http:// or https:// URL.".into());
+        }
+        if interfaces.is_empty() {
+            return Err("Enable at least one network uplink first.".into());
+        }
+
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let initial_name = infer_filename(&url);
+        let initial_path = save_dir.join(&initial_name).to_string_lossy().to_string();
+
+        let segs: Vec<Arc<SegmentState>> = interfaces
+            .iter()
+            .map(|(label, ip, _)| {
+                Arc::new(SegmentState {
+                    label: label.clone(),
+                    ip: ip.clone(),
+                    bytes: AtomicU64::new(0),
+                    last_bytes: AtomicU64::new(0),
+                })
+            })
+            .collect();
+
+        let task = Arc::new(DownloadTask {
+            id,
+            url: url.clone(),
+            filename: Mutex::new(initial_name),
+            save_path: Mutex::new(initial_path),
+            total_bytes: AtomicU64::new(0),
+            downloaded_bytes: AtomicU64::new(0),
+            last_downloaded: AtomicU64::new(0),
+            last_sample: Mutex::new(Instant::now()),
+            status: Mutex::new("probing".into()),
+            error: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
+            segments: Mutex::new(segs),
+        });
+
+        self.tasks.lock().unwrap().push(task.clone());
+
+        tokio::spawn(async move {
+            if let Err(err) = run_download_task(task.clone(), save_dir, interfaces).await {
+                if !task.cancelled.load(Ordering::SeqCst) {
+                    *task.error.lock().unwrap() = Some(err);
+                    *task.status.lock().unwrap() = "error".into();
+                }
+            }
+        });
+
+        Ok(id)
+    }
+}
+
+fn infer_filename(url: &str) -> String {
+    let clean = url.split('?').next().unwrap_or(url).split('#').next().unwrap_or(url);
+    let seg = clean.rsplit('/').next().unwrap_or("");
+    let sanitized: String = seg
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    if sanitized.is_empty() {
+        "dualnet_download.bin".into()
+    } else {
+        sanitized
+    }
+}
+
+async fn run_download_task(
+    task: Arc<DownloadTask>,
+    save_dir: PathBuf,
+    interfaces: Vec<(String, String, u32)>,
+) -> Result<(), String> {
+    let _ = std::fs::create_dir_all(&save_dir);
+
+    let probe_client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(8))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let mut total_bytes: u64 = 0;
+    let mut supports_range = false;
+    let mut final_url = task.url.clone();
+
+    if let Ok(resp) = probe_client.head(&task.url).send().await {
+        final_url = resp.url().to_string();
+        if let Some(len) = resp.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok()) {
+            total_bytes = len;
+        }
+        if resp
+            .headers()
+            .get(reqwest::header::ACCEPT_RANGES)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.eq_ignore_ascii_case("bytes"))
+            .unwrap_or(false)
+        {
+            supports_range = true;
+        }
+    }
+
+    // Fallback Range probe if HEAD didn't reveal size/range support
+    if !supports_range || total_bytes == 0 {
+        if let Ok(resp) = probe_client
+            .get(&final_url)
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .send()
+            .await
+        {
+            final_url = resp.url().to_string();
+            if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+                supports_range = true;
+                if let Some(cr) = resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()) {
+                    if let Some(total_str) = cr.rsplit('/').next() {
+                        if let Ok(len) = total_str.parse::<u64>() {
+                            total_bytes = len;
+                        }
+                    }
+                }
+            } else if total_bytes == 0 {
+                if let Some(len) = resp.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|s| s.parse::<u64>().ok()) {
+                    total_bytes = len;
+                }
+            }
+        }
+    }
+
+    let fname = infer_filename(&final_url);
+    *task.filename.lock().unwrap() = fname.clone();
+    let out_path = save_dir.join(&fname);
+    *task.save_path.lock().unwrap() = out_path.to_string_lossy().to_string();
+    task.total_bytes.store(total_bytes, Ordering::Relaxed);
+    *task.status.lock().unwrap() = "downloading".into();
+
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .read(true)
+        .truncate(true)
+        .open(&out_path)
+        .map_err(|e| format!("Failed to open {}: {e}", out_path.display()))?;
+    if total_bytes > 0 {
+        file.set_len(total_bytes)
+            .map_err(|e| format!("Failed to pre-allocate file: {e}"))?;
+    }
+    let file_arc = Arc::new(Mutex::new(file));
+
+    if !supports_range || total_bytes < 256 * 1024 {
+        // Single stream fallback on primary interface
+        let seg = task.segments.lock().unwrap()[0].clone();
+        let ip: IpAddr = interfaces[0].1.parse().map_err(|_| "Invalid local IP".to_string())?;
+        let client = reqwest::Client::builder()
+            .local_address(ip)
+            .build()
+            .map_err(|e| format!("Client bind failed: {e}"))?;
+        let resp = client.get(&final_url).send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        let mut stream = resp.bytes_stream();
+        let mut offset: u64 = 0;
+        while let Some(chunk) = stream.next().await {
+            if task.cancelled.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            let bytes = chunk.map_err(|e| e.to_string())?;
+            write_at(&file_arc, offset, &bytes)?;
+            let n = bytes.len() as u64;
+            offset += n;
+            seg.bytes.fetch_add(n, Ordering::Relaxed);
+            task.downloaded_bytes.fetch_add(n, Ordering::Relaxed);
+        }
+        *task.status.lock().unwrap() = "done".into();
+        return Ok(());
+    }
+
+    // Work-stealing 2 MB range queue across all enabled uplinks (weighted worker counts)
+    let chunk_size: u64 = (total_bytes / 16).clamp(512 * 1024, 4 * 1024 * 1024);
+    let mut queue = VecDeque::new();
+    let mut pos = 0u64;
+    while pos < total_bytes {
+        let end = (pos + chunk_size - 1).min(total_bytes - 1);
+        queue.push_back((pos, end));
+        pos = end + 1;
+    }
+    let queue_arc = Arc::new(Mutex::new(queue));
+
+    let segs_snapshot = task.segments.lock().unwrap().clone();
+    let mut worker_handles = Vec::new();
+    for ((_, ip_str, weight), seg) in interfaces.into_iter().zip(segs_snapshot.into_iter()) {
+        let Ok(local_ip) = ip_str.parse::<IpAddr>() else {
+            continue;
+        };
+        let workers_for_link = weight.clamp(1, 4);
+        for _ in 0..workers_for_link {
+            let q = queue_arc.clone();
+            let f = file_arc.clone();
+            let t = task.clone();
+            let s = seg.clone();
+            let u = final_url.clone();
+            worker_handles.push(tokio::spawn(async move {
+                let client = reqwest::Client::builder()
+                    .local_address(local_ip)
+                    .redirect(reqwest::redirect::Policy::limited(8))
+                    .build()
+                    .map_err(|e| e.to_string())?;
+
+                loop {
+                    if t.cancelled.load(Ordering::SeqCst) {
+                        return Ok::<(), String>(());
+                    }
+                    let next_range = { q.lock().unwrap().pop_front() };
+                    let Some((start, end)) = next_range else {
+                        return Ok(());
+                    };
+                    let resp = client
+                        .get(&u)
+                        .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                        .send()
+                        .await
+                        .map_err(|e| e.to_string())?;
+
+                    if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT && !resp.status().is_success() {
+                        q.lock().unwrap().push_front((start, end));
+                        return Err(format!("HTTP {}", resp.status()));
+                    }
+
+                    let mut stream = resp.bytes_stream();
+                    let mut offset = start;
+                    while let Some(chunk) = stream.next().await {
+                        if t.cancelled.load(Ordering::SeqCst) {
+                            return Ok(());
+                        }
+                        let bytes = chunk.map_err(|e| e.to_string())?;
+                        write_at(&f, offset, &bytes)?;
+                        let n = bytes.len() as u64;
+                        offset += n;
+                        s.bytes.fetch_add(n, Ordering::Relaxed);
+                        t.downloaded_bytes.fetch_add(n, Ordering::Relaxed);
+                    }
+                }
+            }));
+        }
+    }
+
+    let mut first_err: Option<String> = None;
+    for h in worker_handles {
+        match h.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e.to_string());
+                }
+            }
+        }
+    }
+
+    if !queue_arc.lock().unwrap().is_empty() {
+        return Err(first_err.unwrap_or_else(|| "Incomplete download".into()));
+    }
+    if !task.cancelled.load(Ordering::SeqCst) {
+        *task.status.lock().unwrap() = "done".into();
+    }
+    Ok(())
+}
+
+fn write_at(file: &Arc<Mutex<std::fs::File>>, offset: u64, data: &[u8]) -> Result<(), String> {
+    let mut f = file.lock().unwrap();
+    f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+    f.write_all(data).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn default_download_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|h| Path::new(&h).join("Downloads").join("DualNet"))
+        .unwrap_or_else(|| PathBuf::from("Downloads"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn multi_segment_range_download_reassembles_exact_bytes() {
+        let payload: Vec<u8> = (0..600_000).map(|i| (i % 251) as u8).collect();
+        let payload_arc = Arc::new(payload.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let data = payload_arc.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let Ok(n) = sock.read(&mut buf).await else { return; };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("HEAD ") {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                            data.len()
+                        );
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        return;
+                    }
+                    if let Some(line) = req.lines().find(|l| l.to_ascii_lowercase().starts_with("range:")) {
+                        let spec = line.split('=').nth(1).unwrap_or("0-0").trim();
+                        let (s, e) = spec.split_once('-').unwrap();
+                        let start: usize = s.parse().unwrap();
+                        let end: usize = e.parse::<usize>().unwrap().min(data.len() - 1);
+                        let slice = &data[start..=end];
+                        let hdr = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                            slice.len(), start, end, data.len()
+                        );
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(slice).await;
+                    }
+                });
+            }
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("dualnet_dl_test_{}", std::process::id()));
+        let mgr = DownloadManager::new();
+        let id = mgr
+            .start(
+                format!("http://127.0.0.1:{port}/test_file.bin"),
+                tmp_dir.clone(),
+                vec![
+                    ("UplinkA".into(), "127.0.0.1".into(), 1),
+                    ("UplinkB".into(), "127.0.0.1".into(), 1),
+                ],
+            )
+            .unwrap();
+
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let list = mgr.list();
+            if list.iter().any(|d| d.id == id && d.status == "done") {
+                break;
+            }
+        }
+
+        let snap = mgr.list().into_iter().find(|d| d.id == id).unwrap();
+        assert_eq!(snap.status, "done");
+        assert_eq!(snap.downloaded_bytes, payload.len() as u64);
+        let written = std::fs::read(tmp_dir.join("test_file.bin")).unwrap();
+        assert_eq!(written, payload);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}

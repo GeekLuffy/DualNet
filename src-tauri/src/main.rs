@@ -1,9 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod downloader;
 mod net;
 mod proxy;
 mod sysproxy;
 mod tun;
+
+use downloader::{default_download_dir, DownloadManager, DownloadSnapshot};
 
 use net::{
     detect_interfaces, run_combined_speed_test, test_interface_connectivity, DetectedInterface,
@@ -21,6 +24,7 @@ use tauri::{Manager, State, WindowEvent};
 
 struct AppState {
     controller: Arc<ProxyController>,
+    downloads: Arc<DownloadManager>,
     config_path: PathBuf,
     auto_start_tun: AtomicBool,
 }
@@ -175,8 +179,38 @@ fn export_csv(state: State<AppState>) -> String {
     state.controller.export_csv()
 }
 
+#[tauri::command]
+fn start_download(
+    state: State<AppState>,
+    url: String,
+    interfaces: Vec<(String, String, u32)>,
+) -> Result<u64, String> {
+    state.downloads.start(url, default_download_dir(), interfaces)
+}
+
+#[tauri::command]
+fn get_downloads(state: State<AppState>) -> Vec<DownloadSnapshot> {
+    state.downloads.list()
+}
+
+#[tauri::command]
+fn cancel_download(state: State<AppState>, id: u64) {
+    state.downloads.cancel(id);
+}
+
+#[tauri::command]
+fn get_auto_start_status() -> bool {
+    sysproxy::get_auto_start()
+}
+
+#[tauri::command]
+fn set_auto_start_status(enabled: bool) -> Result<bool, String> {
+    sysproxy::set_auto_start(enabled)
+}
+
 fn main() {
     let controller = Arc::new(ProxyController::new());
+    let downloads = Arc::new(DownloadManager::new());
     let ctrl_exit = controller.clone();
 
     tauri::Builder::default()
@@ -187,8 +221,10 @@ fn main() {
                 .unwrap_or_else(|_| PathBuf::from("."))
                 .join("config.json");
             let auto_tun_flag = std::env::args().any(|a| a == "--auto-tun");
+            let minimized_flag = std::env::args().any(|a| a == "--minimized");
             app.manage(AppState {
                 controller: controller.clone(),
+                downloads: downloads.clone(),
                 config_path: cfg_path,
                 auto_start_tun: AtomicBool::new(auto_tun_flag),
             });
@@ -201,6 +237,9 @@ fn main() {
                     let lh = ((sz.height as f64 / scale) * 0.70).max(640.0);
                     let _ = w.set_size(tauri::LogicalSize::new(lw, lh));
                     let _ = w.center();
+                }
+                if minimized_flag {
+                    let _ = w.hide();
                 }
             }
 
@@ -259,7 +298,12 @@ fn main() {
             update_config,
             test_interface,
             run_speed_test,
-            export_csv
+            export_csv,
+            start_download,
+            get_downloads,
+            cancel_download,
+            get_auto_start_status,
+            set_auto_start_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running DualNet");

@@ -93,6 +93,29 @@ mod imp {
     pub fn is_system_proxy_active() -> bool {
         PREV_STATE.lock().unwrap().is_some()
     }
+
+    pub fn get_auto_start() -> bool {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+            .ok()
+            .and_then(|k| k.get_value::<String, _>("DualNet").ok())
+            .is_some()
+    }
+
+    pub fn set_auto_start(enabled: bool) -> Result<bool, String> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let (key, _) = hkcu
+            .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+            .map_err(|e| format!("Registry error: {e}"))?;
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let cmd = format!("\"{}\" --minimized", exe.display());
+            key.set_value("DualNet", &cmd).map_err(|e| e.to_string())?;
+        } else {
+            let _ = key.delete_value("DualNet");
+        }
+        Ok(enabled)
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -104,6 +127,15 @@ mod imp {
     pub fn is_system_proxy_active() -> bool {
         false
     }
+    pub fn get_auto_start() -> bool {
+        false
+    }
+    pub fn set_auto_start(_enabled: bool) -> Result<bool, String> {
+        Err("Auto-start is currently Windows-only.".into())
+    }
 }
 
-pub use imp::{enable_system_proxy, is_system_proxy_active, restore_system_proxy};
+pub use imp::{
+    enable_system_proxy, get_auto_start, is_system_proxy_active, restore_system_proxy,
+    set_auto_start,
+};
