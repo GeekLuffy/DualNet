@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -162,11 +163,63 @@ class DualNetHandler(BaseHTTPRequestHandler):
         self.send_error(404, "Not found")
 
 
+def _run_headless(port: int, ips: list[str] | None):
+    if ips:
+        chosen = [{"ip": ip, "name": ip, "label": ip, "weight": 1, "max_gb": 0} for ip in ips]
+    else:
+        cfg = _load_config()
+        saved_map = cfg.get("interfaces", {})
+        detected = detect_interfaces()
+        chosen = []
+        for iface in detected:
+            saved = saved_map.get(iface.name) if isinstance(saved_map, dict) else None
+            enabled = saved.get("enabled", iface.recommended) if isinstance(saved, dict) else iface.recommended
+            if not enabled:
+                continue
+            chosen.append({
+                "ip": iface.ip,
+                "name": iface.name,
+                "description": iface.description,
+                "label": iface.name,
+                "weight": int(saved.get("weight", 1)) if isinstance(saved, dict) else 1,
+                "max_gb": float(saved.get("max_gb", 0)) if isinstance(saved, dict) else 0,
+            })
+        if port == 1080 and cfg.get("port"):
+            port = int(cfg["port"])
+
+    res = controller.start(chosen, host="127.0.0.1", port=port)
+    if not res.get("ok"):
+        print(f"Failed to start DualNet proxy: {res.get('error')}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"DualNet running headless on 127.0.0.1:{port} (SOCKS5 + HTTP). Press Ctrl+C to quit.")
+    try:
+        while True:
+            time.sleep(2.0)
+            st = controller.get_status()
+            parts = [
+                f"{i['label']}: {i['rx_mbps']:.1f}↓/{i['tx_mbps']:.1f}↑ Mbps ({i['active_conns']} conns)"
+                for i in st.get("interfaces", [])
+            ]
+            print(f"Total {st['total_rx_mbps']:.1f}↓/{st['total_tx_mbps']:.1f}↑ Mbps | " + " | ".join(parts))
+    except KeyboardInterrupt:
+        print("\nShutting down DualNet...")
+    finally:
+        controller.stop()
+
+
 def main():
-    parser = argparse.ArgumentParser(description="DualNet UI Server")
+    parser = argparse.ArgumentParser(description="DualNet Multi-Interface Proxy & Dashboard")
     parser.add_argument("--ui-port", type=int, default=8787, help="Dashboard web port (default: 8787)")
+    parser.add_argument("--port", type=int, default=1080, help="Proxy listen port in headless mode (default: 1080)")
+    parser.add_argument("--headless", action="store_true", help="Run proxy without web dashboard UI")
+    parser.add_argument("--ips", nargs="+", help="Explicit local interface IPs to bind in headless mode")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
     args = parser.parse_args()
+
+    if args.headless:
+        _run_headless(args.port, args.ips)
+        return
 
     url = f"http://127.0.0.1:{args.ui_port}"
     server = ThreadingHTTPServer(("127.0.0.1", args.ui_port), DualNetHandler)
