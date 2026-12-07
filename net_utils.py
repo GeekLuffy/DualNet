@@ -1,10 +1,12 @@
 """Network interface discovery and per-interface connectivity testing for Windows."""
 
+import ctypes
 import json
 import socket
+import struct
 import subprocess
+import sys
 import time
-import urllib.request
 from dataclasses import dataclass, asdict
 
 
@@ -37,7 +39,47 @@ class DetectedInterface:
         return asdict(self)
 
 
-def detect_interfaces() -> list[DetectedInterface]:
+def _build_interface(name: str, ip: str, description: str = "", link_speed: str = "") -> DetectedInterface:
+    combined = f"{name} {description}".lower()
+    is_virtual = any(k in combined for k in VIRTUAL_KEYWORDS) or ip.startswith("198.18.")
+    return DetectedInterface(
+        name=name,
+        ip=ip,
+        description=description,
+        is_virtual=is_virtual,
+        link_speed=link_speed,
+        recommended=not is_virtual,
+    )
+
+
+_cached_sig: tuple[str, ...] | None = None
+_cached_interfaces: list[DetectedInterface] = []
+
+
+def _windows_ipv4_signature() -> tuple[str, ...] | None:
+    """Fast zero-subprocess read of active Windows IPv4 addresses via iphlpapi."""
+    try:
+        iphlp = ctypes.windll.iphlpapi
+        size = ctypes.c_ulong(4096)
+        buf = ctypes.create_string_buffer(size.value)
+        rc = iphlp.GetIpAddrTable(buf, ctypes.byref(size), False)
+        if rc == 122:  # ERROR_INSUFFICIENT_BUFFER
+            buf = ctypes.create_string_buffer(size.value)
+            rc = iphlp.GetIpAddrTable(buf, ctypes.byref(size), False)
+        if rc != 0:
+            return None
+        count = struct.unpack_from("<I", buf.raw, 0)[0]
+        ips = sorted(
+            socket.inet_ntoa(buf.raw[4 + i * 24 : 8 + i * 24])
+            for i in range(count)
+            if 8 + i * 24 <= len(buf.raw)
+        )
+        return tuple(ips)
+    except Exception:
+        return None
+
+
+def _detect_windows_interfaces() -> list[DetectedInterface]:
     """Detect active IPv4 network adapters on Windows using PowerShell."""
     ps_script = (
         "Get-NetIPAddress -AddressFamily IPv4 | "
@@ -73,27 +115,33 @@ def detect_interfaces() -> list[DetectedInterface]:
         for item in data:
             if item.get("Status") not in ("Up", "", None):
                 continue
-            name = str(item.get("Name", "Unknown"))
-            ip = str(item.get("IP", ""))
-            desc = str(item.get("Description", ""))
-            link_speed = str(item.get("LinkSpeed", ""))
-            combined = f"{name} {desc}".lower()
-            is_virtual = any(k in combined for k in VIRTUAL_KEYWORDS) or ip.startswith("198.18.")
             interfaces.append(
-                DetectedInterface(
-                    name=name,
-                    ip=ip,
-                    description=desc,
-                    is_virtual=is_virtual,
-                    link_speed=link_speed,
-                    recommended=not is_virtual,
+                _build_interface(
+                    name=str(item.get("Name", "Unknown")),
+                    ip=str(item.get("IP", "")),
+                    description=str(item.get("Description", "")),
+                    link_speed=str(item.get("LinkSpeed", "")),
                 )
             )
-        # Put recommended physical interfaces first
         interfaces.sort(key=lambda x: (x.is_virtual, x.name.lower()))
         return interfaces
     except Exception:
         return []
+
+
+def detect_interfaces(use_cache: bool = False) -> list[DetectedInterface]:
+    """Detect active IPv4 network adapters on the current OS."""
+    global _cached_sig, _cached_interfaces
+    if sys.platform == "win32":
+        sig = _windows_ipv4_signature()
+        if use_cache and sig is not None and sig == _cached_sig:
+            return list(_cached_interfaces)
+        interfaces = _detect_windows_interfaces()
+        if sig is not None:
+            _cached_sig = sig
+            _cached_interfaces = list(interfaces)
+        return interfaces
+    return []
 
 
 def test_interface_connectivity(ip: str) -> dict:

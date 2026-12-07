@@ -250,7 +250,7 @@ class DualNetSocks5Server:
                 pass
 
             try:
-                detected = await loop.run_in_executor(None, detect_interfaces)
+                detected = await loop.run_in_executor(None, lambda: detect_interfaces(use_cache=True))
             except Exception:
                 continue
 
