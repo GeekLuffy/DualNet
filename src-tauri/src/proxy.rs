@@ -43,6 +43,7 @@ pub struct InterfaceSnapshot {
     pub label: String,
     pub enabled: bool,
     pub online: bool,
+    pub failover: bool,
     pub weight: u32,
     pub cap_bytes: u64,
     pub cap_reached: bool,
@@ -98,6 +99,8 @@ pub struct InterfaceState {
     pub cap_bytes: AtomicU64,
     pub enabled: AtomicBool,
     pub online: AtomicBool,
+    pub health_failed: AtomicBool,
+    pub saved_weight: AtomicU32,
     pub rx_bytes: AtomicU64,
     pub tx_bytes: AtomicU64,
     pub last_rx_bytes: AtomicU64,
@@ -138,6 +141,8 @@ impl InterfaceState {
             cap_bytes: AtomicU64::new(cap_bytes),
             enabled: AtomicBool::new(cfg.enabled.unwrap_or(true)),
             online: AtomicBool::new(true),
+            health_failed: AtomicBool::new(false),
+            saved_weight: AtomicU32::new(cfg.weight.unwrap_or(1).clamp(1, 5)),
             rx_bytes: AtomicU64::new(0),
             tx_bytes: AtomicU64::new(0),
             last_rx_bytes: AtomicU64::new(0),
@@ -161,7 +166,10 @@ impl InterfaceState {
     }
 
     fn is_available(&self) -> bool {
-        if !self.enabled.load(Ordering::Relaxed) || !self.online.load(Ordering::Relaxed) {
+        if !self.enabled.load(Ordering::Relaxed)
+            || !self.online.load(Ordering::Relaxed)
+            || self.health_failed.load(Ordering::Relaxed)
+        {
             return false;
         }
         if self.ip.lock().unwrap().is_empty() {
@@ -196,6 +204,27 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+async fn probe_uplink_health(ip_str: &str) -> bool {
+    let Ok(ip) = ip_str.parse::<IpAddr>() else {
+        return false;
+    };
+    if !ip.is_ipv4() {
+        return true;
+    }
+    for target in ["1.1.1.1:443", "8.8.8.8:443"] {
+        let Ok(sock) = tokio::net::TcpSocket::new_v4() else { continue };
+        if sock.bind(SocketAddr::new(ip, 0)).is_err() {
+            continue;
+        }
+        if let Ok(addr) = target.parse::<SocketAddr>() {
+            if matches!(tokio::time::timeout(Duration::from_millis(1500), sock.connect(addr)).await, Ok(Ok(_))) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn format_hms() -> String {
@@ -255,7 +284,7 @@ impl ServerCore {
         let ifaces = self.interfaces.lock().unwrap();
         let mut pool = Vec::new();
         for (idx, iface) in ifaces.iter().enumerate() {
-            if iface.enabled.load(Ordering::Relaxed) {
+            if iface.enabled.load(Ordering::Relaxed) && !iface.health_failed.load(Ordering::Relaxed) {
                 let w = iface.weight.load(Ordering::Relaxed).clamp(1, 5);
                 for _ in 0..w {
                     pool.push(idx);
@@ -263,6 +292,28 @@ impl ServerCore {
             }
         }
         *self.rr_pool.lock().unwrap() = pool;
+    }
+
+    pub fn set_failover(&self, iface: &InterfaceState, failed: bool) -> bool {
+        if failed {
+            if iface.health_failed.swap(true, Ordering::Relaxed) {
+                return false;
+            }
+            let prev = iface.weight.swap(0, Ordering::Relaxed);
+            if prev > 0 {
+                iface.saved_weight.store(prev, Ordering::Relaxed);
+            }
+            self.rebuild_rr_pool();
+            true
+        } else {
+            if !iface.health_failed.swap(false, Ordering::Relaxed) {
+                return false;
+            }
+            let restored = iface.saved_weight.load(Ordering::Relaxed).clamp(1, 5);
+            iface.weight.store(restored, Ordering::Relaxed);
+            self.rebuild_rr_pool();
+            true
+        }
     }
 
     pub fn update_configs(&self, configs: &[InterfaceConfigInput]) {
@@ -284,7 +335,11 @@ impl ServerCore {
                     Some(cfg) => {
                         iface.enabled.store(cfg.enabled.unwrap_or(true), Ordering::Relaxed);
                         if let Some(w) = cfg.weight {
-                            iface.weight.store(w.clamp(1, 5), Ordering::Relaxed);
+                            let cw = w.clamp(1, 5);
+                            iface.saved_weight.store(cw, Ordering::Relaxed);
+                            if !iface.health_failed.load(Ordering::Relaxed) {
+                                iface.weight.store(cw, Ordering::Relaxed);
+                            }
                         }
                         if let Some(c) = cfg.cap_bytes {
                             iface.cap_bytes.store(c, Ordering::Relaxed);
@@ -969,6 +1024,39 @@ impl ProxyController {
             }
         });
 
+        // Auto-failover health check loop (probes enabled uplinks every 10s)
+        let health_core = core.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = health_core.shutdown.notified() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+                }
+                let snapshot: Vec<Arc<InterfaceState>> = health_core.interfaces.lock().unwrap().clone();
+                for iface in snapshot {
+                    if !iface.enabled.load(Ordering::Relaxed) || !iface.online.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let ip_str = iface.ip.lock().unwrap().clone();
+                    let ok = probe_uplink_health(&ip_str).await;
+                    if !ok {
+                        if health_core.set_failover(&iface, true) {
+                            health_core.record_event(
+                                "warn",
+                                format!("{} health check failed — auto-failover active (weight -> 0)", iface.label),
+                            );
+                        }
+                    } else if health_core.set_failover(&iface, false) {
+                        let w = iface.weight.load(Ordering::Relaxed);
+                        health_core.record_event(
+                            "info",
+                            format!("{} health recovered — restored weight {w}", iface.label),
+                        );
+                    }
+                }
+            }
+        });
+
         // Main accept loop
         let accept_core = core.clone();
         tokio::spawn(async move {
@@ -1101,6 +1189,7 @@ impl ProxyController {
                 label: iface.label.clone(),
                 enabled: iface.enabled.load(Ordering::Relaxed),
                 online: iface.online.load(Ordering::Relaxed),
+                failover: iface.health_failed.load(Ordering::Relaxed),
                 weight: iface.weight.load(Ordering::Relaxed),
                 cap_bytes: iface.cap_bytes.load(Ordering::Relaxed),
                 cap_reached: iface.cap_reached(),
@@ -1468,5 +1557,23 @@ mod tests {
             .unwrap();
         assert!(out[..n].ends_with(b"rebind-ok"));
         ctrl.stop();
+    }
+
+    #[tokio::test]
+    async fn auto_failover_drops_and_restores_weight() {
+        let core = ServerCore::new(&[mk_cfg("127.0.0.1", "LinkA", 4, None, true)], false);
+        let iface = core.interfaces.lock().unwrap()[0].clone();
+        assert_eq!(iface.weight.load(Ordering::Relaxed), 4);
+        assert!(iface.is_available());
+
+        assert!(core.set_failover(&iface, true));
+        assert_eq!(iface.weight.load(Ordering::Relaxed), 0);
+        assert!(!iface.is_available());
+        assert!(core.rr_pool.lock().unwrap().is_empty());
+
+        assert!(core.set_failover(&iface, false));
+        assert_eq!(iface.weight.load(Ordering::Relaxed), 4);
+        assert!(iface.is_available());
+        assert_eq!(core.rr_pool.lock().unwrap().len(), 4);
     }
 }
