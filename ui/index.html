@@ -239,8 +239,8 @@
     <div class="grid">
       <aside class="rail">
         <div class="sec-head">
-          <span>NETWORK UPLINKS</span>
-          <span id="nicCount">0</span>
+          <span>NETWORK UPLINKS (<span id="nicCount">0</span>)</span>
+          <button id="autoBtn" class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="toggleAutoWeight()" title="Auto-adjust uplink weights from live throughput">AUTO: OFF</button>
         </div>
         <div id="nicList" class="rail-scroll"></div>
       </aside>
@@ -326,6 +326,7 @@
     let detected = [];
     let selectedState = {};
     let running = false;
+    let autoWeight = false;
     let mode = "rx";
     let rxHist = {}, txHist = {};
     let lastIfaces = [];
@@ -397,6 +398,8 @@
         try {
           const cfg = await invoke("get_config");
           if (cfg.port) { document.getElementById("portInput").value = cfg.port; syncPorts(); }
+          autoWeight = !!cfg.auto_weight;
+          renderAutoBtn();
           if (cfg.interfaces) {
             for (const [k, s] of Object.entries(cfg.interfaces)) {
               selectedState[k] = { enabled: !!s.enabled, weight: s.weight || 1, max_gb: s.max_gb || 0 };
@@ -487,18 +490,32 @@
       pushUpdate();
     }
 
+    function renderAutoBtn() {
+      const b = document.getElementById("autoBtn");
+      if (!b) return;
+      b.textContent = autoWeight ? "AUTO: ON" : "AUTO: OFF";
+      b.style.borderColor = autoWeight ? "var(--emerald)" : "var(--line)";
+      b.style.color = autoWeight ? "var(--emerald)" : "var(--muted)";
+    }
+
+    function toggleAutoWeight() {
+      autoWeight = !autoWeight;
+      renderAutoBtn();
+      pushUpdate();
+    }
+
     function pushUpdate() {
       clearTimeout(updateTimer);
       updateTimer = setTimeout(async () => {
         if (!invoke) return;
         const ifaces = detected.map(d => ({
-          ip: d.ip, name: d.name, label: d.name,
+          ip: d.ip, ipv6: d.ipv6 || null, name: d.name, label: d.name,
           enabled: !!selectedState[d.name]?.enabled,
           weight: selectedState[d.name]?.weight || 1,
           max_gb: selectedState[d.name]?.max_gb || 0,
         }));
         const port = parseInt(document.getElementById("portInput").value, 10) || 1080;
-        await invoke("update_config", { interfaces: ifaces, port, configState: selectedState });
+        await invoke("update_config", { interfaces: ifaces, port, autoWeight, configState: selectedState });
       }, 200);
     }
 
@@ -529,7 +546,7 @@
         return;
       }
       const chosen = detected.filter(d => selectedState[d.name]?.enabled).map(d => ({
-        ip: d.ip, name: d.name, label: d.name, enabled: true,
+        ip: d.ip, ipv6: d.ipv6 || null, name: d.name, label: d.name, enabled: true,
         weight: selectedState[d.name].weight, max_gb: selectedState[d.name].max_gb || 0,
       }));
       if (chosen.length === 0) return;
@@ -537,7 +554,7 @@
       const port = parseInt(document.getElementById("portInput").value, 10) || 1080;
       syncPorts();
       try {
-        await invoke("start_proxy", { interfaces: chosen, port, configState: selectedState });
+        await invoke("start_proxy", { interfaces: chosen, port, autoWeight, configState: selectedState });
         rxHist = {}; txHist = {};
       } catch (err) {
         alert("Start failed: " + err);
@@ -762,6 +779,10 @@
               cf.style.width = pct.toFixed(1) + "%";
               cf.style.background = pct >= 100 ? "var(--rose)" : (pct >= 80 ? "var(--amber)" : "var(--emerald)");
             } else cb.classList.remove("show");
+          }
+          if (autoWeight && live.weight) {
+            const wv = document.getElementById("wv-" + idx);
+            if (wv) wv.textContent = live.weight + "x";
           }
         });
 
