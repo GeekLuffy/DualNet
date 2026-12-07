@@ -247,6 +247,44 @@ fn open_downloads_folder(state: State<AppState>, save_dir: Option<String>) -> Re
 }
 
 #[tauri::command]
+async fn pick_downloads_folder() -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(|| {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Select DualNet Downloads Folder'; if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }";
+            let out = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-STA", "-Command", script])
+                .creation_flags(0x08000000)
+                .output()
+                .map_err(|e| e.to_string())?;
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Ok(if path.is_empty() { None } else { Some(path) });
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let out = std::process::Command::new("osascript")
+                .args(["-e", "POSIX path of (choose folder with prompt \"Select DualNet Downloads Folder\")"])
+                .output()
+                .map_err(|e| e.to_string())?;
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Ok(if path.is_empty() { None } else { Some(path) });
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let out = std::process::Command::new("zenity")
+                .args(["--file-selection", "--directory", "--title=Select DualNet Downloads Folder"])
+                .output()
+                .map_err(|e| e.to_string())?;
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Ok(if path.is_empty() { None } else { Some(path) });
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn get_downloads(state: State<AppState>) -> Vec<DownloadSnapshot> {
     state.downloads.list()
 }
@@ -360,6 +398,7 @@ fn main() {
             export_csv,
             start_download,
             open_downloads_folder,
+            pick_downloads_folder,
             get_downloads,
             cancel_download,
             get_auto_start_status,
