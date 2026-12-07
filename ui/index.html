@@ -370,8 +370,9 @@
           </div>
           <div id="dDl" class="drawer-scroll" style="display:none;">
             <div style="display:flex;gap:6px;margin-bottom:6px;">
-              <input id="dlUrl" type="text" placeholder="Paste direct http(s):// file URL to split across all enabled uplinks..." style="flex:1;padding:5px 8px;border-radius:4px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-family:var(--mono);font-size:11px;user-select:text;" />
+              <input id="dlUrl" type="text" placeholder="Paste or drop http(s):// file URL to split across all enabled uplinks..." style="flex:1;padding:5px 8px;border-radius:4px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-family:var(--mono);font-size:11px;user-select:text;" />
               <button class="btn-go" onclick="startTurboDownload()">Download</button>
+              <button id="clipWatchBtn" class="btn-flat" onclick="toggleClipWatch()" title="Auto-grab copied .zip/.iso/.exe/.msi/.7z URLs on focus">CLIP WATCH: OFF</button>
               <button class="btn-flat" onclick="openDlFolder()">Open Folder</button>
             </div>
             <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">
@@ -579,6 +580,70 @@
       await invoke("cancel_download", { id });
       pollDownloads();
     }
+    async function removeDl(id) {
+      if (!invoke) return;
+      await invoke("remove_download", { id });
+      pollDownloads();
+    }
+    async function retryDl(id) {
+      if (!invoke) return;
+      const saveDir = (document.getElementById("dlDir")?.value || "").trim() || null;
+      const chosen = detected
+        .filter(d => selectedState[d.name]?.enabled)
+        .map(d => [d.name, d.ip, selectedState[d.name]?.weight || 1]);
+      try {
+        await invoke("retry_download", { id, saveDir, interfaces: chosen });
+        pollDownloads();
+      } catch (e) {
+        showToast("Retry error: " + e);
+      }
+    }
+
+    let clipWatch = localStorage.getItem("dualnet.clipWatch") === "1";
+    let lastClipUrl = "";
+    function renderClipWatchBtn() {
+      const b = document.getElementById("clipWatchBtn");
+      if (!b) return;
+      b.textContent = clipWatch ? "CLIP WATCH: ON" : "CLIP WATCH: OFF";
+      b.style.borderColor = clipWatch ? "var(--emerald)" : "var(--line)";
+      b.style.color = clipWatch ? "var(--emerald)" : "var(--muted)";
+    }
+    function toggleClipWatch() {
+      clipWatch = !clipWatch;
+      try { localStorage.setItem("dualnet.clipWatch", clipWatch ? "1" : "0"); } catch {}
+      renderClipWatchBtn();
+    }
+    renderClipWatchBtn();
+
+    const DOWNLOAD_EXT_RE = /^https?:\/\/\S+\.(zip|iso|exe|msi|7z|tar\.gz|dmg|rar|bin)(\?\S*)?$/i;
+    window.addEventListener("focus", async () => {
+      if (!clipWatch || !navigator.clipboard?.readText) return;
+      try {
+        const txt = (await navigator.clipboard.readText()).trim();
+        if (txt && txt !== lastClipUrl && DOWNLOAD_EXT_RE.test(txt)) {
+          lastClipUrl = txt;
+          document.getElementById("dlUrl").value = txt;
+          setTab("dl");
+          showToast("Grabbed download URL from clipboard.", true);
+        }
+      } catch {}
+    });
+
+    const dlBox = document.getElementById("dDl");
+    if (dlBox) {
+      dlBox.addEventListener("dragover", (e) => { e.preventDefault(); dlBox.style.outline = "1px dashed var(--emerald)"; });
+      dlBox.addEventListener("dragleave", () => { dlBox.style.outline = "none"; });
+      dlBox.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dlBox.style.outline = "none";
+        const raw = (e.dataTransfer?.getData("text/uri-list") || e.dataTransfer?.getData("text/plain") || "").trim();
+        const url = raw.split(/\r?\n/).find(l => /^https?:\/\//i.test(l.trim()));
+        if (url) {
+          document.getElementById("dlUrl").value = url.trim();
+          setTab("dl");
+        }
+      });
+    }
 
     async function pollDownloads() {
       if (!invoke) return;
@@ -593,9 +658,12 @@
         box.innerHTML = list.map(d => {
           const pct = d.total_bytes > 0 ? Math.min(100, (d.downloaded_bytes / d.total_bytes) * 100) : (d.status === "done" ? 100 : 0);
           const segs = d.segments.map(s => `${s.label}: ${s.mbps.toFixed(1)}M`).join(" • ");
-          const right = d.status === "downloading"
+          const active = d.status === "downloading" || d.status === "probing";
+          const right = active
             ? `${d.speed_mbps.toFixed(1)} Mbps <button class="btn-flat" style="padding:1px 6px;font-size:9px;margin-left:6px;" onclick="cancelDl(${d.id})">Cancel</button>`
-            : `<span style="color:${d.status === "done" ? "var(--emerald)" : (d.status === "error" ? "var(--rose)" : "var(--amber)")}">${d.status.toUpperCase()}${d.error ? ": " + d.error : ""}</span>`;
+            : `<span style="color:${d.status === "done" ? "var(--emerald)" : (d.status === "error" ? "var(--rose)" : "var(--amber)")}">${d.status.toUpperCase()}${d.error ? ": " + d.error : ""}</span>`
+              + `<button class="btn-flat" style="padding:1px 6px;font-size:9px;margin-left:6px;" onclick="retryDl(${d.id})">Retry</button>`
+              + `<button class="btn-flat" style="padding:1px 6px;font-size:9px;margin-left:4px;" onclick="removeDl(${d.id})">Remove</button>`;
           return `<div style="background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:6px 8px;font-family:var(--mono);font-size:10px;">
             <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
               <span style="color:var(--text);font-weight:700;">${d.filename}</span>
@@ -659,6 +727,7 @@
     function nicBadge(live, st) {
       if (!running || !st.enabled) return { t: st.enabled ? "READY" : "OFF", bg: "#141720", fg: "#71788a" };
       if (live.cap_reached) return { t: "CAP HIT", bg: "rgba(245,158,11,0.18)", fg: "#fbbf24" };
+      if (live.failover) return { t: "FAILOVER", bg: "rgba(245,158,11,0.18)", fg: "#fbbf24" };
       if (!live.online) return { t: "OFFLINE", bg: "rgba(239,68,68,0.18)", fg: "#f87171" };
       if (live.cooldown_sec > 0) return { t: `COOL ${live.cooldown_sec}s`, bg: "rgba(245,158,11,0.18)", fg: "#fbbf24" };
       return { t: "ONLINE", bg: "rgba(16,185,129,0.16)", fg: "#34d399" };
