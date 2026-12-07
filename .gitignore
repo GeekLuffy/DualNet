@@ -7,3 +7,6 @@ Thumbs.db
 .vscode/
 .idea/
 config.json
+build/
+dist/
+*.spec

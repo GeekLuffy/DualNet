@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sys
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -12,7 +13,8 @@ from net_utils import detect_interfaces, test_interface_connectivity
 from proxy_engine import ProxyController
 
 BASE_DIR = Path(__file__).resolve().parent
-STATIC_DIR = BASE_DIR / "static"
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR))
+STATIC_DIR = BUNDLE_DIR / "static"
 CONFIG_FILE = BASE_DIR / "config.json"
 
 controller = ProxyController()
