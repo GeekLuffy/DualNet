@@ -269,6 +269,21 @@ class TestDualNetSocks5(unittest.IsolatedAsyncioTestCase):
             origin_srv.close()
             await origin_srv.wait_closed()
 
+    async def test_live_weight_and_cap_update(self):
+        iface_a = InterfaceStats(ip="127.0.0.1", label="Primary", name="Primary", weight=1)
+        iface_b = InterfaceStats(ip="127.0.0.1", label="Secondary", name="Secondary", weight=1)
+        proxy = DualNetSocks5Server("127.0.0.1", 0, [iface_a, iface_b])
+
+        proxy.update_interfaces_config([
+            {"name": "Primary", "weight": 3, "max_gb": 0},
+            {"name": "Secondary", "weight": 1, "cap_bytes": 50},
+        ])
+        self.assertEqual(iface_a.weight, 3)
+        self.assertEqual(iface_b.cap_bytes, 50)
+        picks = [proxy.next_interface_order()[0].name for _ in range(4)]
+        self.assertEqual(picks.count("Primary"), 3)
+        self.assertEqual(picks.count("Secondary"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

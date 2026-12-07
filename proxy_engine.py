@@ -193,9 +193,36 @@ class DualNetSocks5Server:
         self.interfaces = interfaces
         self.udp_relays: set[UdpAssociateRelay] = set()
         self._rr_pool: list[int] = []
-        for idx, iface in enumerate(interfaces):
-            self._rr_pool.extend([idx] * max(1, iface.weight))
         self._rr_cursor = 0
+        self._build_rr_pool()
+
+    def _build_rr_pool(self):
+        pool: list[int] = []
+        for idx, iface in enumerate(self.interfaces):
+            pool.extend([idx] * max(1, iface.weight))
+        self._rr_pool = pool
+
+    def update_interfaces_config(self, interfaces_cfg: list[dict]):
+        """Update weights and data caps live without dropping existing connections."""
+        by_name = {
+            (item.get("name") or item.get("label") or ""): item
+            for item in interfaces_cfg
+            if item.get("name") or item.get("label")
+        }
+        by_ip = {item["ip"]: item for item in interfaces_cfg if item.get("ip")}
+        for iface in self.interfaces:
+            item = by_name.get(iface.name) or by_name.get(iface.label) or by_ip.get(iface.ip)
+            if not item:
+                continue
+            if "weight" in item:
+                iface.weight = max(1, min(5, int(item["weight"])))
+            if "max_gb" in item or "cap_bytes" in item:
+                max_gb = float(item.get("max_gb") or 0)
+                cap_bytes = int(item.get("cap_bytes") or 0)
+                if max_gb > 0 and cap_bytes <= 0:
+                    cap_bytes = int(max_gb * 1024 * 1024 * 1024)
+                iface.cap_bytes = max(0, cap_bytes)
+        self._build_rr_pool()
 
     def next_interface_order(self) -> list[InterfaceStats]:
         online_ifaces = [i for i in self.interfaces if i.is_available]
@@ -585,6 +612,12 @@ class ProxyController:
             self._loop = None
             self._stop_event = None
             return {"ok": True}
+
+    def update_config(self, interfaces_cfg: list[dict]) -> dict:
+        if not self.running or self._server_logic is None or self._loop is None:
+            return {"ok": False, "error": "Proxy is not running."}
+        self._loop.call_soon_threadsafe(self._server_logic.update_interfaces_config, interfaces_cfg)
+        return {"ok": True}
 
     def get_status(self) -> dict:
         now = time.monotonic()
