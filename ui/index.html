@@ -256,10 +256,11 @@
       <aside class="rail">
         <div class="sec-head">
           <span>UPLINKS (<span id="nicCount">0</span>)</span>
-          <div style="display:flex;gap:5px;">
-            <button class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="pingAll()">PING ALL</button>
-            <button class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="loadInterfaces()">REFRESH</button>
-            <button id="autoBtn" class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="toggleAutoWeight()" title="Auto-adjust uplink weights from live throughput">AUTO: OFF</button>
+          <div style="display:flex;gap:4px;">
+            <button id="hideIpBtn" class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="toggleHideIp()" title="Mask local and public IPs">HIDE IP</button>
+            <button class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="pingAll()">PING ALL</button>
+            <button class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="loadInterfaces()">REFRESH</button>
+            <button id="autoBtn" class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="toggleAutoWeight()" title="Auto-adjust uplink weights from live throughput">AUTO: OFF</button>
           </div>
         </div>
         <div id="nicList" class="rail-scroll"></div>
@@ -323,7 +324,9 @@
               <button id="tPr" onclick="setTab('pr')">CLIENT PRESETS</button>
             </div>
             <div style="display:flex;align-items:center;gap:6px;">
+              <button id="autoConnBtn" class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="toggleAutoConn()" title="Automatically start routing when DualNet launches">AUTO-CONN: OFF</button>
               <button id="bootBtn" class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="toggleBoot()" title="Launch DualNet minimized to tray on Windows startup">BOOT: OFF</button>
+              <button class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="clearLog()">CLEAR</button>
               <button class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="exportCsv()">EXPORT CSV</button>
             </div>
           </div>
@@ -331,9 +334,14 @@
             <div class="ev"><span class="ev-t">--:--:--</span><span class="ev-i">Ready. Select physical uplinks and click Start Engine.</span></div>
           </div>
           <div id="dDl" class="drawer-scroll" style="display:none;">
-            <div style="display:flex;gap:6px;margin-bottom:8px;">
+            <div style="display:flex;gap:6px;margin-bottom:6px;">
               <input id="dlUrl" type="text" placeholder="Paste direct http(s):// file URL to split across all enabled uplinks..." style="flex:1;padding:5px 8px;border-radius:4px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-family:var(--mono);font-size:11px;user-select:text;" />
               <button class="btn-go" onclick="startTurboDownload()">Download</button>
+              <button class="btn-flat" onclick="openDlFolder()">Open Folder</button>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">
+              <span style="font-family:var(--mono);font-size:10px;color:var(--muted);">SAVE TO:</span>
+              <input id="dlDir" type="text" placeholder="Default: ~/Downloads/DualNet" onchange="pushUpdate()" style="flex:1;padding:3px 7px;border-radius:4px;border:1px solid var(--line);background:var(--bg);color:var(--muted);font-family:var(--mono);font-size:10px;user-select:text;" />
             </div>
             <div id="dlList" style="display:flex;flex-direction:column;gap:6px;"></div>
           </div>
@@ -359,6 +367,8 @@
     let selectedState = {};
     let running = false;
     let autoWeight = false;
+    let autoConnect = false;
+    let hideIp = false;
     let routeMode = "proxy"; // "proxy" | "sys" | "tun"
     let mode = "rx";
     let rxHist = {}, txHist = {};
@@ -411,7 +421,49 @@
       document.getElementById("dPr").style.display = t === "pr" ? "block" : "none";
     }
 
+    function maskIp(ip) {
+      if (!hideIp || !ip) return ip || "";
+      if (ip.includes(":")) return "••••:••••:••••";
+      const parts = ip.split(".");
+      return parts.length === 4 ? `${parts[0]}.${parts[1]}.•••.•••` : "•••.•••.•••";
+    }
+
+    function toggleHideIp() {
+      hideIp = !hideIp;
+      const b = document.getElementById("hideIpBtn");
+      if (b) {
+        b.style.borderColor = hideIp ? "var(--emerald)" : "var(--line)";
+        b.style.color = hideIp ? "var(--emerald)" : "var(--muted)";
+      }
+      renderNics(lastIfaces);
+    }
+
     let bootEnabled = false;
+    function renderAutoConnBtn() {
+      const b = document.getElementById("autoConnBtn");
+      if (!b) return;
+      b.textContent = autoConnect ? "AUTO-CONN: ON" : "AUTO-CONN: OFF";
+      b.style.borderColor = autoConnect ? "var(--emerald)" : "var(--line)";
+      b.style.color = autoConnect ? "var(--emerald)" : "var(--muted)";
+    }
+    function toggleAutoConn() {
+      autoConnect = !autoConnect;
+      renderAutoConnBtn();
+      pushUpdate();
+    }
+    async function clearLog() {
+      if (invoke) await invoke("clear_events");
+      document.getElementById("dEv").innerHTML = `<div class="ev"><span class="ev-t">--:--:--</span><span class="ev-i">Log cleared.</span></div>`;
+    }
+    async function openDlFolder() {
+      if (!invoke) return;
+      const dir = (document.getElementById("dlDir")?.value || "").trim() || null;
+      try {
+        await invoke("open_downloads_folder", { saveDir: dir });
+      } catch (e) {
+        showToast("Open folder failed: " + e);
+      }
+    }
     function renderBootBtn() {
       const b = document.getElementById("bootBtn");
       if (!b) return;
@@ -433,11 +485,12 @@
       if (!invoke) return;
       const urlEl = document.getElementById("dlUrl");
       const url = (urlEl.value || "").trim();
+      const saveDir = (document.getElementById("dlDir")?.value || "").trim() || null;
       const chosen = detected
         .filter(d => selectedState[d.name]?.enabled)
         .map(d => [d.name, d.ip, selectedState[d.name]?.weight || 1]);
       try {
-        await invoke("start_download", { url, interfaces: chosen });
+        await invoke("start_download", { url, saveDir, interfaces: chosen });
         urlEl.value = "";
         pollDownloads();
       } catch (e) {
@@ -502,9 +555,12 @@
           const cfg = await invoke("get_config");
           if (cfg.port) { document.getElementById("portInput").value = cfg.port; syncPorts(); }
           autoWeight = !!cfg.auto_weight;
+          autoConnect = !!cfg.auto_connect;
+          if (cfg.download_dir) document.getElementById("dlDir").value = cfg.download_dir;
           routeMode = cfg.tun_mode ? "tun" : (cfg.sys_proxy ? "sys" : "proxy");
           renderRouteMode();
           renderAutoBtn();
+          renderAutoConnBtn();
           if (cfg.interfaces) {
             for (const [k, s] of Object.entries(cfg.interfaces)) {
               selectedState[k] = { enabled: !!s.enabled, weight: s.weight || 1, max_gb: s.max_gb || 0 };
@@ -553,7 +609,7 @@
                 <span class="badge" style="background:${d.is_virtual ? "rgba(245,158,11,0.14)" : "rgba(226,232,240,0.08)"};color:${d.is_virtual ? "#fbbf24" : "#94a3b8"}">${d.is_virtual ? "VIRT" : "PHYS"}</span>
                 <span class="badge" id="b-${idx}" style="background:${b.bg};color:${b.fg}">${b.t}</span>
               </div>
-              <div class="nic-ip" id="ip-${idx}">${live.ip || d.ip}</div>
+              <div class="nic-ip" id="ip-${idx}">${maskIp(live.ip || d.ip)}</div>
             </div>
             <label class="sw">
               <input type="checkbox" ${st.enabled ? "checked" : ""} onchange="toggleNic('${d.name}', this.checked)">
@@ -643,7 +699,8 @@
           max_gb: selectedState[d.name]?.max_gb || 0,
         }));
         const port = parseInt(document.getElementById("portInput").value, 10) || 1080;
-        await invoke("update_config", { interfaces: ifaces, port, autoWeight, configState: selectedState });
+        const downloadDir = (document.getElementById("dlDir")?.value || "").trim() || null;
+        await invoke("update_config", { interfaces: ifaces, port, autoWeight, autoConnect, downloadDir, configState: selectedState });
       }, 200);
     }
 
@@ -655,7 +712,7 @@
         const res = await invoke("test_interface", { ip });
         if (res.ok) {
           el.style.color = "var(--emerald)";
-          el.textContent = `${res.latency_ms} ms • jitter ${res.jitter_ms} ms • ${res.public_ip || "N/A"}`;
+          el.textContent = `${res.latency_ms} ms • jitter ${res.jitter_ms} ms • ${maskIp(res.public_ip || "N/A")}`;
         } else {
           el.style.color = "var(--rose)";
           el.textContent = res.error || "Probe failed";
@@ -945,7 +1002,7 @@
           if (cdEl) cdEl.textContent = live.cap_bytes > 0
             ? `${fmtBytes(used)} / ${fmtBytes(live.cap_bytes)}`
             : `${live.active_conns} / ${fmtBytes(live.rx_bytes)}`;
-          if (ipEl) ipEl.textContent = live.ip;
+          if (ipEl) ipEl.textContent = maskIp(live.ip);
           if (bEl) { const b = nicBadge(live, stI); bEl.textContent = b.t; bEl.style.background = b.bg; bEl.style.color = b.fg; }
           if (cb && cf) {
             if (live.cap_bytes > 0) {
@@ -995,6 +1052,8 @@
           if (await invoke("take_auto_start_tun")) {
             routeMode = "tun";
             renderRouteMode();
+            toggleProxy();
+          } else if (autoConnect && !running) {
             toggleProxy();
           }
         }
