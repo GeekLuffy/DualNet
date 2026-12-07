@@ -150,6 +150,17 @@ fn main() {
                 config_path: cfg_path,
             });
 
+            if let Some(w) = app.get_webview_window("main") {
+                if let Ok(Some(mon)) = w.current_monitor() {
+                    let sz = mon.size();
+                    let scale = mon.scale_factor();
+                    let lw = ((sz.width as f64 / scale) * 0.70).max(960.0);
+                    let lh = ((sz.height as f64 / scale) * 0.70).max(640.0);
+                    let _ = w.set_size(tauri::LogicalSize::new(lw, lh));
+                    let _ = w.center();
+                }
+            }
+
             let show_item = MenuItemBuilder::with_id("show", "Open DualNet").build(app)?;
             let quit_item = MenuItemBuilder::with_id("quit", "Exit DualNet").build(app)?;
             let menu = MenuBuilder::new(app).items(&[&show_item, &quit_item]).build()?;
