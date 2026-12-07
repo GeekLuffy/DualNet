@@ -265,6 +265,7 @@
           selectedState[iface.name] = {
             enabled: iface.recommended,
             weight: 1,
+            max_gb: 0,
             label: iface.name,
           };
         }
@@ -280,8 +281,11 @@
       list.innerHTML = "";
 
       detected.forEach((iface, idx) => {
-        const st = selectedState[iface.name] || { enabled: false, weight: 1, label: iface.name };
-        const live = statsMap[iface.name] || { rx_mbps: 0, tx_mbps: 0, active_conns: 0, rx_bytes: 0, online: true, ip: iface.ip };
+        const st = selectedState[iface.name] || { enabled: false, weight: 1, max_gb: 0, label: iface.name };
+        const live = statsMap[iface.name] || { rx_mbps: 0, tx_mbps: 0, active_conns: 0, rx_bytes: 0, tx_bytes: 0, cap_bytes: 0, cap_reached: false, online: true, ip: iface.ip };
+        const badgeText = live.cap_reached ? "Cap Hit" : (live.online ? "Online" : "Unplugged");
+        const badgeBg = live.cap_reached ? "rgba(245,158,11,0.18)" : (live.online ? "rgba(34,197,94,0.16)" : "rgba(239,68,68,0.18)");
+        const badgeColor = live.cap_reached ? "#fcd34d" : (live.online ? "#86efac" : "#fca5a5");
 
         const card = document.createElement("div");
         card.className = "iface-card " + (st.enabled ? "enabled " : "") + (iface.is_virtual ? "virtual" : "");
@@ -293,8 +297,8 @@
                 <span class="badge ${iface.is_virtual ? "badge-virt" : "badge-phys"}">
                   ${iface.is_virtual ? "Virtual / VPN" : "Physical"}
                 </span>
-                <span class="badge" id="online-${idx}" style="display:${proxyRunning && st.enabled ? "inline-block" : "none"};background:${live.online ? "rgba(34,197,94,0.16)" : "rgba(239,68,68,0.18)"};color:${live.online ? "#86efac" : "#fca5a5"}">
-                  ${live.online ? "Online" : "Unplugged"}
+                <span class="badge" id="online-${idx}" style="display:${proxyRunning && st.enabled ? "inline-block" : "none"};background:${badgeBg};color:${badgeColor}">
+                  ${badgeText}
                 </span>
               </div>
               <div class="iface-ip" id="ip-${idx}">${live.ip || iface.ip} ${iface.link_speed ? "• " + iface.link_speed : ""}</div>
@@ -314,6 +318,8 @@
             <div class="weight-wrap">
               <span>Weight: <strong id="wval-${idx}">${st.weight}x</strong></span>
               <input type="range" min="1" max="5" value="${st.weight}" oninput="setWeight('${iface.name}', ${idx}, this.value)">
+              <span style="margin-left:8px;">Cap (GB):</span>
+              <input type="number" min="0" step="0.5" value="${st.max_gb || 0}" title="0 = Unlimited" style="width:62px;padding:3px 6px;" onchange="setCap('${iface.name}', this.value)">
             </div>
             <button class="btn-ghost btn-sm" onclick="testIface('${iface.ip}', ${idx})">Test Link</button>
           </div>
@@ -332,6 +338,10 @@
       if (selectedState[name]) selectedState[name].weight = parseInt(val, 10);
       const el = document.getElementById("wval-" + idx);
       if (el) el.textContent = val + "x";
+    }
+
+    function setCap(name, val) {
+      if (selectedState[name]) selectedState[name].max_gb = Math.max(0, parseFloat(val) || 0);
     }
 
     async function testIface(ip, idx) {
@@ -373,6 +383,7 @@
           description: i.description,
           label: i.name,
           weight: selectedState[i.name].weight,
+          max_gb: selectedState[i.name].max_gb || 0,
         }));
 
       if (chosen.length === 0) {
@@ -491,13 +502,22 @@
           const onEl = document.getElementById("online-" + idx);
           if (rxEl) rxEl.textContent = live.rx_mbps.toFixed(2) + " Mbps";
           if (txEl) txEl.textContent = live.tx_mbps.toFixed(2) + " Mbps";
-          if (cdEl) cdEl.textContent = `${live.active_conns} / ${fmtBytes(live.rx_bytes)}`;
+          const usedBytes = (live.rx_bytes || 0) + (live.tx_bytes || 0);
+          if (cdEl) cdEl.textContent = live.cap_bytes > 0
+            ? `${live.active_conns} / ${fmtBytes(usedBytes)} of ${fmtBytes(live.cap_bytes)}`
+            : `${live.active_conns} / ${fmtBytes(live.rx_bytes)}`;
           if (ipEl && live.ip) ipEl.textContent = `${live.ip}${iface.link_speed ? " • " + iface.link_speed : ""}`;
           if (onEl) {
             onEl.style.display = "inline-block";
-            onEl.textContent = live.online ? "Online" : "Unplugged";
-            onEl.style.background = live.online ? "rgba(34,197,94,0.16)" : "rgba(239,68,68,0.18)";
-            onEl.style.color = live.online ? "#86efac" : "#fca5a5";
+            if (live.cap_reached) {
+              onEl.textContent = "Cap Hit";
+              onEl.style.background = "rgba(245,158,11,0.18)";
+              onEl.style.color = "#fcd34d";
+            } else {
+              onEl.textContent = live.online ? "Online" : "Unplugged";
+              onEl.style.background = live.online ? "rgba(34,197,94,0.16)" : "rgba(239,68,68,0.18)";
+              onEl.style.color = live.online ? "#86efac" : "#fca5a5";
+            }
           }
         });
 
