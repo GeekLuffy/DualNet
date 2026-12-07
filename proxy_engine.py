@@ -22,6 +22,7 @@ class InterfaceStats:
     description: str = ""
     weight: int = 1
     cap_bytes: int = 0
+    enabled: bool = True
     online: bool = True
     rx_bytes: int = 0
     tx_bytes: int = 0
@@ -41,7 +42,7 @@ class InterfaceStats:
 
     @property
     def is_available(self) -> bool:
-        return self.online and bool(self.ip) and not self.cap_reached
+        return self.enabled and self.online and bool(self.ip) and not self.cap_reached
 
 
 class ClientUdpProtocol(asyncio.DatagramProtocol):
@@ -201,21 +202,26 @@ class DualNetSocks5Server:
     def _build_rr_pool(self):
         pool: list[int] = []
         for idx, iface in enumerate(self.interfaces):
-            pool.extend([idx] * max(1, iface.weight))
+            if iface.enabled:
+                pool.extend([idx] * max(1, iface.weight))
         self._rr_pool = pool
 
     def update_interfaces_config(self, interfaces_cfg: list[dict]):
-        """Update weights and data caps live without dropping existing connections."""
+        """Update enabled state, weights, and data caps live without dropping existing connections."""
         by_name = {
             (item.get("name") or item.get("label") or ""): item
             for item in interfaces_cfg
             if item.get("name") or item.get("label")
         }
         by_ip = {item["ip"]: item for item in interfaces_cfg if item.get("ip")}
+        existing_keys = {i.name or i.label for i in self.interfaces} | {i.ip for i in self.interfaces}
+
         for iface in self.interfaces:
             item = by_name.get(iface.name) or by_name.get(iface.label) or by_ip.get(iface.ip)
             if not item:
+                iface.enabled = False
                 continue
+            iface.enabled = bool(item.get("enabled", True))
             if "weight" in item:
                 iface.weight = max(1, min(5, int(item["weight"])))
             if "max_gb" in item or "cap_bytes" in item:
@@ -224,6 +230,33 @@ class DualNetSocks5Server:
                 if max_gb > 0 and cap_bytes <= 0:
                     cap_bytes = int(max_gb * 1024 * 1024 * 1024)
                 iface.cap_bytes = max(0, cap_bytes)
+
+        for item in interfaces_cfg:
+            key = item.get("name") or item.get("label") or ""
+            ip = item.get("ip", "")
+            if not bool(item.get("enabled", True)):
+                continue
+            if (key and key in existing_keys) or (ip and ip in existing_keys):
+                continue
+            if not ip:
+                continue
+            max_gb = float(item.get("max_gb") or 0)
+            cap_bytes = int(item.get("cap_bytes") or 0)
+            if max_gb > 0 and cap_bytes <= 0:
+                cap_bytes = int(max_gb * 1024 * 1024 * 1024)
+            new_iface = InterfaceStats(
+                ip=ip,
+                label=item.get("label") or key or ip,
+                name=key or ip,
+                description=item.get("description") or "",
+                weight=max(1, min(5, int(item.get("weight", 1)))),
+                cap_bytes=max(0, cap_bytes),
+                enabled=True,
+            )
+            self.interfaces.append(new_iface)
+            for relay in list(self.udp_relays):
+                asyncio.create_task(relay.bind_interface_socket(new_iface))
+
         self._build_rr_pool()
 
     def next_interface_order(self) -> list[InterfaceStats]:

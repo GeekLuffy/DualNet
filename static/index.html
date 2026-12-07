@@ -466,20 +466,21 @@
     function toggleIface(name, checked) {
       if (selectedState[name]) selectedState[name].enabled = checked;
       renderInterfaces();
+      scheduleLiveUpdate();
     }
 
     function scheduleLiveUpdate() {
       clearTimeout(updateTimer);
       updateTimer = setTimeout(async () => {
-        const chosen = detected
-          .filter(i => selectedState[i.name] && selectedState[i.name].enabled)
-          .map(i => ({
-            ip: i.ip,
-            name: i.name,
-            label: i.name,
-            weight: selectedState[i.name].weight,
-            max_gb: selectedState[i.name].max_gb || 0,
-          }));
+        const chosen = detected.map(i => ({
+          ip: i.ip,
+          name: i.name,
+          description: i.description,
+          label: i.name,
+          enabled: Boolean(selectedState[i.name] && selectedState[i.name].enabled),
+          weight: (selectedState[i.name] && selectedState[i.name].weight) || 1,
+          max_gb: (selectedState[i.name] && selectedState[i.name].max_gb) || 0,
+        }));
         const port = parseInt(document.getElementById("portInput").value, 10) || 1080;
         try {
           await fetch("/api/update", {

@@ -333,6 +333,25 @@ class TestDualNetSocks5(unittest.IsolatedAsyncioTestCase):
             stalled_srv.close()
             await stalled_srv.wait_closed()
 
+    async def test_live_toggle_enable_disable(self):
+        iface_a = InterfaceStats(ip="127.0.0.1", label="Primary", name="Primary", weight=1)
+        iface_b = InterfaceStats(ip="127.0.0.1", label="Secondary", name="Secondary", weight=1)
+        proxy = DualNetSocks5Server("127.0.0.1", 0, [iface_a, iface_b])
+
+        proxy.update_interfaces_config([
+            {"name": "Primary", "ip": "127.0.0.1", "enabled": False, "weight": 1},
+            {"name": "Secondary", "ip": "127.0.0.1", "enabled": True, "weight": 1},
+        ])
+        picks = [proxy.next_interface_order()[0].name for _ in range(3)]
+        self.assertEqual(picks, ["Secondary", "Secondary", "Secondary"])
+
+        proxy.update_interfaces_config([
+            {"name": "Primary", "ip": "127.0.0.1", "enabled": True, "weight": 1},
+            {"name": "Secondary", "ip": "127.0.0.1", "enabled": True, "weight": 1},
+        ])
+        picks_after = [proxy.next_interface_order()[0].name for _ in range(2)]
+        self.assertEqual(set(picks_after), {"Primary", "Secondary"})
+
 
 if __name__ == "__main__":
     unittest.main()
