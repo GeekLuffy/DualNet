@@ -876,10 +876,17 @@
     }
 
     window.addEventListener("resize", () => { drawChart(lastIfaces); drawPipeline(); });
-    loadInterfaces().then(() => {
+    loadInterfaces().then(async () => {
       poll();
       setInterval(poll, 1000);
       requestAnimationFrame(loopPipe);
+      try {
+        if (invoke && await invoke("take_auto_start_tun")) {
+          routeMode = "tun";
+          renderRouteMode();
+          toggleProxy();
+        }
+      } catch (e) {}
     });
   </script>
 </body>

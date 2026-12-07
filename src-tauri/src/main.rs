@@ -10,6 +10,7 @@ use proxy::{InterfaceConfigInput, ProxyController, ProxyStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
@@ -18,6 +19,7 @@ use tauri::{Manager, State, WindowEvent};
 struct AppState {
     controller: Arc<ProxyController>,
     config_path: PathBuf,
+    auto_start_tun: AtomicBool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,7 +85,13 @@ fn get_config(state: State<AppState>) -> SavedConfig {
 }
 
 #[tauri::command]
+fn take_auto_start_tun(state: State<AppState>) -> bool {
+    state.auto_start_tun.swap(false, Ordering::SeqCst)
+}
+
+#[tauri::command]
 async fn start_proxy(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     interfaces: Vec<InterfaceConfigInput>,
     port: u16,
@@ -95,19 +103,28 @@ async fn start_proxy(
     let aw = auto_weight.unwrap_or(false);
     let tm = tun_mode.unwrap_or(false);
     let sp = sys_proxy.unwrap_or(false);
-    let actual_port = state.controller.start(interfaces, port, aw, tm, sp).await?;
-    if let Some(map) = config_state {
+
+    if let Some(map) = &config_state {
         save_config_file(
             &state.config_path,
             &SavedConfig {
-                port: actual_port,
+                port,
                 auto_weight: aw,
                 tun_mode: tm,
                 sys_proxy: sp,
-                interfaces: map,
+                interfaces: map.clone(),
             },
         );
     }
+
+    if tm && !tun::is_elevated() {
+        tun::relaunch_as_admin("--auto-tun")?;
+        state.controller.stop();
+        app.exit(0);
+        return Ok(port);
+    }
+
+    let actual_port = state.controller.start(interfaces, port, aw, tm, sp).await?;
     Ok(actual_port)
 }
 
@@ -161,9 +178,11 @@ fn main() {
                 .app_config_dir()
                 .unwrap_or_else(|_| PathBuf::from("."))
                 .join("config.json");
+            let auto_tun_flag = std::env::args().any(|a| a == "--auto-tun");
             app.manage(AppState {
                 controller: controller.clone(),
                 config_path: cfg_path,
+                auto_start_tun: AtomicBool::new(auto_tun_flag),
             });
 
             if let Some(w) = app.get_webview_window("main") {
@@ -226,6 +245,7 @@ fn main() {
             get_interfaces,
             get_status,
             get_config,
+            take_auto_start_tun,
             start_proxy,
             stop_proxy,
             update_config,

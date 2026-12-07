@@ -9,8 +9,10 @@ mod imp {
     use crate::net::bind_udp_bound;
     use ipstack::{IpStack, IpStackConfig, IpStackStream};
     use std::collections::VecDeque;
+    use std::ffi::OsStr;
     use std::io;
     use std::net::SocketAddr;
+    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::CommandExt;
     use std::pin::Pin;
     use std::process::Command;
@@ -23,6 +25,59 @@ mod imp {
     const WINTUN_DLL: &[u8] = include_bytes!("../bin/wintun.dll");
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const ADAPTER_NAME: &str = "DualNet";
+
+    pub fn is_elevated() -> bool {
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn OpenProcessToken(process: isize, access: u32, token: *mut isize) -> i32;
+            fn GetTokenInformation(
+                token: isize,
+                class: u32,
+                info: *mut u32,
+                len: u32,
+                ret_len: *mut u32,
+            ) -> i32;
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn CloseHandle(h: isize) -> i32;
+        }
+        let mut token: isize = 0;
+        if unsafe { OpenProcessToken(GetCurrentProcess(), 0x0008, &mut token) } == 0 {
+            return false;
+        }
+        let mut elevated: u32 = 0;
+        let mut ret_len: u32 = 0;
+        let ok = unsafe { GetTokenInformation(token, 20, &mut elevated, 4, &mut ret_len) };
+        unsafe { CloseHandle(token) };
+        ok != 0 && elevated != 0
+    }
+
+    pub fn relaunch_as_admin(args: &str) -> Result<(), String> {
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: isize,
+                op: *const u16,
+                file: *const u16,
+                params: *const u16,
+                dir: *const u16,
+                show: i32,
+            ) -> isize;
+        }
+        let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+        let to_wide = |s: &OsStr| -> Vec<u16> { s.encode_wide().chain(Some(0)).collect() };
+        let op = to_wide(OsStr::new("runas"));
+        let file = to_wide(exe.as_os_str());
+        let params = to_wide(OsStr::new(args));
+        let rc = unsafe { ShellExecuteW(0, op.as_ptr(), file.as_ptr(), params.as_ptr(), std::ptr::null(), 1) };
+        if rc > 32 {
+            Ok(())
+        } else {
+            Err("Administrator UAC prompt was cancelled.".into())
+        }
+    }
 
     struct WintunDevice {
         rx: mpsc::UnboundedReceiver<Vec<u8>>,
@@ -303,9 +358,13 @@ mod imp {
 mod imp {
     use super::*;
     pub struct TunHandle;
+    pub fn is_elevated() -> bool { false }
+    pub fn relaunch_as_admin(_args: &str) -> Result<(), String> {
+        Err("UAC elevation is Windows-only.".into())
+    }
     pub fn start_tun(_core: Arc<ServerCore>) -> Result<TunHandle, String> {
         Err("System-Wide Wintun TUN mode is currently Windows-only.".into())
     }
 }
 
-pub use imp::{start_tun, TunHandle};
+pub use imp::{is_elevated, relaunch_as_admin, start_tun, TunHandle};
