@@ -271,11 +271,24 @@ impl DownloadManager {
 
         self.tasks.lock().unwrap().push(task.clone());
 
+        let ctrl_done = controller.clone();
         let fut = async move {
-            if let Err(err) = run_download_task(task.clone(), save_dir, interfaces, controller).await {
-                if !task.cancelled.load(Ordering::SeqCst) && !task.paused.load(Ordering::SeqCst) {
-                    *task.error.lock().unwrap() = Some(err);
-                    *task.status.lock().unwrap() = "error".into();
+            match run_download_task(task.clone(), save_dir, interfaces, controller).await {
+                Ok(()) => {
+                    if *task.status.lock().unwrap() == "done" {
+                        if let Some(c) = &ctrl_done {
+                            c.record_event("info", format!("Download complete: {}", *task.filename.lock().unwrap()));
+                        }
+                    }
+                }
+                Err(err) => {
+                    if !task.cancelled.load(Ordering::SeqCst) && !task.paused.load(Ordering::SeqCst) {
+                        if let Some(c) = &ctrl_done {
+                            c.record_event("warn", format!("Download error ({}): {err}", *task.filename.lock().unwrap()));
+                        }
+                        *task.error.lock().unwrap() = Some(err);
+                        *task.status.lock().unwrap() = "error".into();
+                    }
                 }
             }
         };
@@ -381,6 +394,9 @@ async fn run_download_task(
     *task.save_path.lock().unwrap() = out_path.to_string_lossy().to_string();
     task.total_bytes.store(total_bytes, Ordering::Relaxed);
     *task.status.lock().unwrap() = "downloading".into();
+    if let Some(ctrl) = &controller {
+        ctrl.record_event("info", format!("Download started: {fname}"));
+    }
 
     let file = OpenOptions::new()
         .create(true)

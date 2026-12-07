@@ -1104,6 +1104,12 @@ impl ProxyController {
         }
     }
 
+    pub fn record_event(&self, kind: &str, message: impl Into<String>) {
+        if let Some(core) = self.core.lock().unwrap().as_ref() {
+            core.record_event(kind, message);
+        }
+    }
+
     pub fn record_external_rx(&self, ip_str: &str, bytes: u64) {
         if !self.running.load(Ordering::SeqCst) {
             return;

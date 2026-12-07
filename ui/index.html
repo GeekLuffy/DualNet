@@ -472,7 +472,11 @@
             <section class="card">
               <div class="sec-head">
                 <span>ACTIVITY LOG</span>
-                <div style="display:flex;gap:6px;">
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <div class="seg" style="margin-right:4px;">
+                    <button id="logAllBtn" class="active" onclick="setLogFilter('all')">ALL</button>
+                    <button id="logWarnBtn" onclick="setLogFilter('warn')">WARNINGS</button>
+                  </div>
                   <button class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="clearLog()">CLEAR</button>
                   <button class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="exportCsv()">EXPORT CSV</button>
                 </div>
@@ -1411,13 +1415,33 @@
         document.getElementById("splitSummary").textContent = running ? (sum > 0.05 ? `${sum.toFixed(1)} Mbps AGGREGATE` : "ACTIVE // IDLE") : "IDLE";
 
         if (st.events && st.events.length > 0) {
-          document.getElementById("dEv").innerHTML = st.events.slice().reverse().map(e =>
-            `<div class="ev"><span class="ev-t">${e.ts}</span><span class="${e.kind === "warn" ? "ev-w" : "ev-i"}">${e.message}</span></div>`
-          ).join("");
+          lastEvents = st.events;
+          renderEvents();
         }
 
         drawChart(lastIfaces);
       } catch (e) {}
+    }
+
+    let logFilter = "all";
+    let lastEvents = [];
+    function setLogFilter(f) {
+      logFilter = f;
+      document.getElementById("logAllBtn")?.classList.toggle("active", f === "all");
+      document.getElementById("logWarnBtn")?.classList.toggle("active", f === "warn");
+      renderEvents();
+    }
+    function renderEvents() {
+      const box = document.getElementById("dEv");
+      if (!box || lastEvents.length === 0) return;
+      const items = logFilter === "warn" ? lastEvents.filter(e => e.kind === "warn") : lastEvents;
+      if (items.length === 0) {
+        box.innerHTML = `<div class="ev"><span class="ev-t">--:--:--</span><span class="ev-t">No warnings recorded.</span></div>`;
+        return;
+      }
+      box.innerHTML = items.slice().reverse().map(e =>
+        `<div class="ev"><span class="ev-t">${e.ts}</span><span class="${e.kind === "warn" ? "ev-w" : "ev-i"}">${e.message}</span></div>`
+      ).join("");
     }
 
     function loopPipe() {
