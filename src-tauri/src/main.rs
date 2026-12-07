@@ -1,0 +1,195 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod net;
+mod proxy;
+
+use net::{detect_interfaces, test_interface_connectivity, DetectedInterface, ProbeResult};
+use proxy::{InterfaceConfigInput, ProxyController, ProxyStatus};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
+use tauri::{Manager, State, WindowEvent};
+
+struct AppState {
+    controller: Arc<ProxyController>,
+    config_path: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedAdapter {
+    enabled: bool,
+    weight: u32,
+    max_gb: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedConfig {
+    port: u16,
+    interfaces: HashMap<String, SavedAdapter>,
+}
+
+impl Default for SavedConfig {
+    fn default() -> Self {
+        Self {
+            port: 1080,
+            interfaces: HashMap::new(),
+        }
+    }
+}
+
+fn load_config_file(path: &PathBuf) -> SavedConfig {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_config_file(path: &PathBuf, cfg: &SavedConfig) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(cfg) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+#[tauri::command]
+fn get_interfaces() -> Vec<DetectedInterface> {
+    detect_interfaces()
+}
+
+#[tauri::command]
+fn get_status(state: State<AppState>) -> ProxyStatus {
+    state.controller.get_status()
+}
+
+#[tauri::command]
+fn get_config(state: State<AppState>) -> SavedConfig {
+    load_config_file(&state.config_path)
+}
+
+#[tauri::command]
+async fn start_proxy(
+    state: State<'_, AppState>,
+    interfaces: Vec<InterfaceConfigInput>,
+    port: u16,
+    config_state: Option<HashMap<String, SavedAdapter>>,
+) -> Result<u16, String> {
+    let actual_port = state.controller.start(interfaces, port).await?;
+    if let Some(map) = config_state {
+        save_config_file(
+            &state.config_path,
+            &SavedConfig {
+                port: actual_port,
+                interfaces: map,
+            },
+        );
+    }
+    Ok(actual_port)
+}
+
+#[tauri::command]
+fn stop_proxy(state: State<AppState>) {
+    state.controller.stop();
+}
+
+#[tauri::command]
+fn update_config(
+    state: State<AppState>,
+    interfaces: Vec<InterfaceConfigInput>,
+    port: u16,
+    config_state: Option<HashMap<String, SavedAdapter>>,
+) -> bool {
+    if let Some(map) = config_state {
+        save_config_file(&state.config_path, &SavedConfig { port, interfaces: map });
+    }
+    state.controller.update_config(interfaces)
+}
+
+#[tauri::command]
+async fn test_interface(ip: String) -> ProbeResult {
+    test_interface_connectivity(ip).await
+}
+
+#[tauri::command]
+fn export_csv(state: State<AppState>) -> String {
+    state.controller.export_csv()
+}
+
+fn main() {
+    let controller = Arc::new(ProxyController::new());
+    let ctrl_exit = controller.clone();
+
+    tauri::Builder::default()
+        .setup(move |app| {
+            let cfg_path = app
+                .path()
+                .app_config_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join("config.json");
+            app.manage(AppState {
+                controller: controller.clone(),
+                config_path: cfg_path,
+            });
+
+            let show_item = MenuItemBuilder::with_id("show", "Open DualNet").build(app)?;
+            let quit_item = MenuItemBuilder::with_id("quit", "Exit DualNet").build(app)?;
+            let menu = MenuBuilder::new(app).items(&[&show_item, &quit_item]).build()?;
+
+            let mut tray = TrayIconBuilder::new()
+                .tooltip("DualNet — Multi-WAN Load Balancer")
+                .menu(&menu)
+                .on_menu_event(move |app_handle, event| match event.id().as_ref() {
+                    "show" => {
+                        if let Some(w) = app_handle.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        ctrl_exit.stop();
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray_handle, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        ..
+                    } = event
+                    {
+                        if let Some(w) = tray_handle.app_handle().get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray = tray.icon(icon);
+            }
+            tray.build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_interfaces,
+            get_status,
+            get_config,
+            start_proxy,
+            stop_proxy,
+            update_config,
+            test_interface,
+            export_csv
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running DualNet");
+}

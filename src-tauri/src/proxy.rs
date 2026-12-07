@@ -1,0 +1,1251 @@
+use crate::net::{connect_bound_tokio, detect_interfaces};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::Notify;
+
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_UDP_PEERS: usize = 2048;
+const MAX_EVENTS: usize = 60;
+const MAX_TELEMETRY_ROWS: usize = 3600;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct InterfaceConfigInput {
+    pub ip: String,
+    pub name: Option<String>,
+    pub label: Option<String>,
+    pub weight: Option<u32>,
+    pub max_gb: Option<f64>,
+    pub cap_bytes: Option<u64>,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EngineEvent {
+    pub ts: String,
+    pub kind: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InterfaceSnapshot {
+    pub ip: String,
+    pub name: String,
+    pub label: String,
+    pub enabled: bool,
+    pub online: bool,
+    pub weight: u32,
+    pub cap_bytes: u64,
+    pub cap_reached: bool,
+    pub cooldown_sec: f64,
+    pub rx_mbps: f64,
+    pub tx_mbps: f64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub active_conns: u64,
+    pub total_conns: u64,
+    pub failures: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProxyStatus {
+    pub running: bool,
+    pub host: String,
+    pub port: u16,
+    pub uptime_sec: u64,
+    pub total_rx_mbps: f64,
+    pub total_tx_mbps: f64,
+    pub total_rx_mbs: f64,
+    pub total_active_conns: u64,
+    pub interfaces: Vec<InterfaceSnapshot>,
+    pub events: Vec<EngineEvent>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct TelemetryRow {
+    timestamp: String,
+    label: String,
+    ip: String,
+    rx_mbps: f64,
+    tx_mbps: f64,
+    rx_bytes: u64,
+    tx_bytes: u64,
+    active_conns: u64,
+    failures: u64,
+    total_rx_mbps: f64,
+    total_tx_mbps: f64,
+}
+
+pub struct InterfaceState {
+    pub name: String,
+    pub label: String,
+    pub ip: Mutex<String>,
+    pub weight: AtomicU32,
+    pub cap_bytes: AtomicU64,
+    pub enabled: AtomicBool,
+    pub online: AtomicBool,
+    pub rx_bytes: AtomicU64,
+    pub tx_bytes: AtomicU64,
+    pub last_rx_bytes: AtomicU64,
+    pub last_tx_bytes: AtomicU64,
+    pub active_conns: AtomicU64,
+    pub total_conns: AtomicU64,
+    pub failures: AtomicU64,
+    pub consecutive_failures: AtomicU32,
+    pub cooldown_until_ms: AtomicU64,
+    cap_logged: AtomicBool,
+}
+
+impl InterfaceState {
+    fn from_input(cfg: &InterfaceConfigInput) -> Self {
+        let name = cfg
+            .name
+            .clone()
+            .or_else(|| cfg.label.clone())
+            .unwrap_or_else(|| cfg.ip.clone());
+        let label = cfg.label.clone().unwrap_or_else(|| name.clone());
+        let cap_bytes = if let Some(c) = cfg.cap_bytes {
+            c
+        } else if let Some(gb) = cfg.max_gb {
+            if gb > 0.0 {
+                (gb * 1024.0 * 1024.0 * 1024.0) as u64
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        Self {
+            name,
+            label,
+            ip: Mutex::new(cfg.ip.clone()),
+            weight: AtomicU32::new(cfg.weight.unwrap_or(1).clamp(1, 5)),
+            cap_bytes: AtomicU64::new(cap_bytes),
+            enabled: AtomicBool::new(cfg.enabled.unwrap_or(true)),
+            online: AtomicBool::new(true),
+            rx_bytes: AtomicU64::new(0),
+            tx_bytes: AtomicU64::new(0),
+            last_rx_bytes: AtomicU64::new(0),
+            last_tx_bytes: AtomicU64::new(0),
+            active_conns: AtomicU64::new(0),
+            total_conns: AtomicU64::new(0),
+            failures: AtomicU64::new(0),
+            consecutive_failures: AtomicU32::new(0),
+            cooldown_until_ms: AtomicU64::new(0),
+            cap_logged: AtomicBool::new(false),
+        }
+    }
+
+    fn cap_reached(&self) -> bool {
+        let cap = self.cap_bytes.load(Ordering::Relaxed);
+        if cap == 0 {
+            return false;
+        }
+        let used = self.rx_bytes.load(Ordering::Relaxed) + self.tx_bytes.load(Ordering::Relaxed);
+        used >= cap
+    }
+
+    fn is_available(&self) -> bool {
+        if !self.enabled.load(Ordering::Relaxed) || !self.online.load(Ordering::Relaxed) {
+            return false;
+        }
+        if self.ip.lock().unwrap().is_empty() {
+            return false;
+        }
+        !self.cap_reached()
+    }
+
+    fn current_ipv4(&self) -> Option<Ipv4Addr> {
+        self.ip.lock().unwrap().parse::<Ipv4Addr>().ok()
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn format_hms() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        % 86400;
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+pub struct ServerCore {
+    pub interfaces: Mutex<Vec<Arc<InterfaceState>>>,
+    rr_pool: Mutex<Vec<usize>>,
+    rr_cursor: AtomicUsize,
+    pub events: Mutex<VecDeque<EngineEvent>>,
+    pub shutdown: Notify,
+}
+
+impl ServerCore {
+    pub fn new(configs: &[InterfaceConfigInput]) -> Arc<Self> {
+        let ifaces: Vec<Arc<InterfaceState>> = configs
+            .iter()
+            .map(|c| Arc::new(InterfaceState::from_input(c)))
+            .collect();
+        let core = Arc::new(Self {
+            interfaces: Mutex::new(ifaces),
+            rr_pool: Mutex::new(Vec::new()),
+            rr_cursor: AtomicUsize::new(0),
+            events: Mutex::new(VecDeque::with_capacity(MAX_EVENTS)),
+            shutdown: Notify::new(),
+        });
+        core.rebuild_rr_pool();
+        core
+    }
+
+    pub fn record_event(&self, kind: &str, message: impl Into<String>) {
+        let mut ev = self.events.lock().unwrap();
+        if ev.len() >= MAX_EVENTS {
+            ev.pop_front();
+        }
+        ev.push_back(EngineEvent {
+            ts: format_hms(),
+            kind: kind.to_string(),
+            message: message.into(),
+        });
+    }
+
+    fn rebuild_rr_pool(&self) {
+        let ifaces = self.interfaces.lock().unwrap();
+        let mut pool = Vec::new();
+        for (idx, iface) in ifaces.iter().enumerate() {
+            if iface.enabled.load(Ordering::Relaxed) {
+                let w = iface.weight.load(Ordering::Relaxed).clamp(1, 5);
+                for _ in 0..w {
+                    pool.push(idx);
+                }
+            }
+        }
+        *self.rr_pool.lock().unwrap() = pool;
+    }
+
+    pub fn update_configs(&self, configs: &[InterfaceConfigInput]) {
+        {
+            let mut ifaces = self.interfaces.lock().unwrap();
+            for iface in ifaces.iter() {
+                let matched = configs
+                    .iter()
+                    .find(|c| {
+                        c.name.as_deref() == Some(iface.name.as_str())
+                            || c.label.as_deref() == Some(iface.label.as_str())
+                    })
+                    .or_else(|| {
+                        let cur_ip = iface.ip.lock().unwrap();
+                        configs.iter().find(|c| c.name.is_none() && c.ip == *cur_ip)
+                    });
+                match matched {
+                    None => iface.enabled.store(false, Ordering::Relaxed),
+                    Some(cfg) => {
+                        iface.enabled.store(cfg.enabled.unwrap_or(true), Ordering::Relaxed);
+                        if let Some(w) = cfg.weight {
+                            iface.weight.store(w.clamp(1, 5), Ordering::Relaxed);
+                        }
+                        if let Some(c) = cfg.cap_bytes {
+                            iface.cap_bytes.store(c, Ordering::Relaxed);
+                        } else if let Some(gb) = cfg.max_gb {
+                            let c = if gb > 0.0 {
+                                (gb * 1024.0 * 1024.0 * 1024.0) as u64
+                            } else {
+                                0
+                            };
+                            iface.cap_bytes.store(c, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+            for cfg in configs {
+                if !cfg.enabled.unwrap_or(true) || cfg.ip.is_empty() {
+                    continue;
+                }
+                let exists = ifaces.iter().any(|i| {
+                    cfg.name.as_deref() == Some(i.name.as_str())
+                        || cfg.ip == *i.ip.lock().unwrap()
+                });
+                if !exists {
+                    ifaces.push(Arc::new(InterfaceState::from_input(cfg)));
+                }
+            }
+        }
+        self.rebuild_rr_pool();
+    }
+
+    pub fn next_interface_order(&self) -> Vec<Arc<InterfaceState>> {
+        let ifaces = self.interfaces.lock().unwrap();
+        let available: Vec<Arc<InterfaceState>> =
+            ifaces.iter().filter(|i| i.is_available()).cloned().collect();
+        if available.is_empty() {
+            return Vec::new();
+        }
+        let now = now_ms();
+        let healthy: Vec<Arc<InterfaceState>> = available
+            .iter()
+            .filter(|i| now >= i.cooldown_until_ms.load(Ordering::Relaxed))
+            .cloned()
+            .collect();
+        let candidates = if healthy.is_empty() { &available } else { &healthy };
+
+        let pool = self.rr_pool.lock().unwrap();
+        if pool.is_empty() {
+            return available;
+        }
+        let cursor = self.rr_cursor.fetch_add(1, Ordering::Relaxed);
+        let start_idx = pool[cursor % pool.len()];
+        let primary = ifaces.get(start_idx).cloned();
+
+        let mut ordered = Vec::with_capacity(available.len());
+        if let Some(p) = primary {
+            if candidates.iter().any(|c| Arc::ptr_eq(c, &p)) {
+                ordered.push(p);
+            }
+        }
+        for c in candidates {
+            if !ordered.iter().any(|o| Arc::ptr_eq(o, c)) {
+                ordered.push(c.clone());
+            }
+        }
+        for a in &available {
+            if !ordered.iter().any(|o| Arc::ptr_eq(o, a)) {
+                ordered.push(a.clone());
+            }
+        }
+        ordered
+    }
+
+    async fn open_balanced_connection(&self, target: SocketAddr) -> Option<(TcpStream, Arc<InterfaceState>)> {
+        for iface in self.next_interface_order() {
+            let Some(local_ip) = iface.current_ipv4() else {
+                continue;
+            };
+            match connect_bound_tokio(local_ip, target, Duration::from_secs(8)).await {
+                Ok(stream) => {
+                    iface.consecutive_failures.store(0, Ordering::Relaxed);
+                    iface.cooldown_until_ms.store(0, Ordering::Relaxed);
+                    iface.active_conns.fetch_add(1, Ordering::Relaxed);
+                    iface.total_conns.fetch_add(1, Ordering::Relaxed);
+                    return Some((stream, iface));
+                }
+                Err(_) => {
+                    iface.failures.fetch_add(1, Ordering::Relaxed);
+                    let cf = iface.consecutive_failures.fetch_add(1, Ordering::Relaxed) + 1;
+                    if cf >= 3 {
+                        let backoff_secs = (1u64 << (cf - 2).min(4)).min(15);
+                        iface
+                            .cooldown_until_ms
+                            .store(now_ms() + backoff_secs * 1000, Ordering::Relaxed);
+                        if cf == 3 {
+                            self.record_event("warn", format!("{} entered {}s failure cooldown", iface.label, backoff_secs));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    async fn pipe_bidirectional(&self, mut client: TcpStream, mut remote: TcpStream, iface: Arc<InterfaceState>) {
+        let (mut cr, mut cw) = client.split();
+        let (mut rr, mut rw) = remote.split();
+
+        let core_ref = self;
+        let tx_fut = async {
+            let mut buf = vec![0u8; 262_144];
+            loop {
+                let n = tokio::time::timeout(IDLE_TIMEOUT, cr.read(&mut buf)).await.ok()?.ok()?;
+                if n == 0 {
+                    break;
+                }
+                iface.tx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                if iface.cap_reached() && !iface.cap_logged.swap(true, Ordering::Relaxed) {
+                    core_ref.record_event("warn", format!("{} reached data cap", iface.label));
+                }
+                rw.write_all(&buf[..n]).await.ok()?;
+            }
+            let _ = rw.shutdown().await;
+            Some(())
+        };
+
+        let rx_fut = async {
+            let mut buf = vec![0u8; 262_144];
+            loop {
+                let n = tokio::time::timeout(IDLE_TIMEOUT, rr.read(&mut buf)).await.ok()?.ok()?;
+                if n == 0 {
+                    break;
+                }
+                iface.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                if iface.cap_reached() && !iface.cap_logged.swap(true, Ordering::Relaxed) {
+                    core_ref.record_event("warn", format!("{} reached data cap", iface.label));
+                }
+                cw.write_all(&buf[..n]).await.ok()?;
+            }
+            let _ = cw.shutdown().await;
+            Some(())
+        };
+
+        let _ = tokio::join!(tx_fut, rx_fut);
+        iface.active_conns.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+async fn resolve_ipv4(host: &str, port: u16) -> Option<SocketAddr> {
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        return Some(SocketAddr::new(IpAddr::V4(ip), port));
+    }
+    let host_owned = host.to_string();
+    tokio::task::spawn_blocking(move || {
+        std::net::ToSocketAddrs::to_socket_addrs(&(host_owned.as_str(), port))
+            .ok()?
+            .find(|a| a.is_ipv4())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn handle_client(mut client: TcpStream, core: Arc<ServerCore>) {
+    let _ = client.set_nodelay(true);
+    let mut first = [0u8; 1];
+    if tokio::time::timeout(Duration::from_secs(10), client.read_exact(&mut first))
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .is_none()
+    {
+        return;
+    }
+
+    if first[0] == 0x05 {
+        handle_socks5(client, core).await;
+    } else if first[0].is_ascii_alphabetic() {
+        handle_http(first[0], client, core).await;
+    }
+}
+
+async fn handle_socks5(mut client: TcpStream, core: Arc<ServerCore>) {
+    let mut nmethods = [0u8; 1];
+    if client.read_exact(&mut nmethods).await.is_err() {
+        return;
+    }
+    let mut methods = vec![0u8; nmethods[0] as usize];
+    if client.read_exact(&mut methods).await.is_err() {
+        return;
+    }
+    if !methods.contains(&0x00) {
+        let _ = client.write_all(b"\x05\xff").await;
+        return;
+    }
+    if client.write_all(b"\x05\x00").await.is_err() {
+        return;
+    }
+
+    let mut req = [0u8; 4];
+    if client.read_exact(&mut req).await.is_err() || req[0] != 5 {
+        return;
+    }
+    let (cmd, atyp) = (req[1], req[3]);
+    let target_host = match atyp {
+        1 => {
+            let mut ip = [0u8; 4];
+            if client.read_exact(&mut ip).await.is_err() {
+                return;
+            }
+            Ipv4Addr::from(ip).to_string()
+        }
+        3 => {
+            let mut len = [0u8; 1];
+            if client.read_exact(&mut len).await.is_err() {
+                return;
+            }
+            let mut host = vec![0u8; len[0] as usize];
+            if client.read_exact(&mut host).await.is_err() {
+                return;
+            }
+            String::from_utf8_lossy(&host).to_string()
+        }
+        _ => {
+            let _ = client.write_all(b"\x05\x08\x00\x01\x00\x00\x00\x00\x00\x00").await;
+            return;
+        }
+    };
+
+    let mut port_buf = [0u8; 2];
+    if client.read_exact(&mut port_buf).await.is_err() {
+        return;
+    }
+    let target_port = u16::from_be_bytes(port_buf);
+
+    if cmd == 3 {
+        run_udp_associate(client, core).await;
+        return;
+    }
+    if cmd != 1 {
+        let _ = client.write_all(b"\x05\x07\x00\x01\x00\x00\x00\x00\x00\x00").await;
+        return;
+    }
+
+    let Some(target_addr) = resolve_ipv4(&target_host, target_port).await else {
+        let _ = client.write_all(b"\x05\x04\x00\x01\x00\x00\x00\x00\x00\x00").await;
+        return;
+    };
+
+    let Some((remote, iface)) = core.open_balanced_connection(target_addr).await else {
+        let _ = client.write_all(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00").await;
+        return;
+    };
+
+    if client
+        .write_all(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+        .await
+        .is_err()
+    {
+        iface.active_conns.fetch_sub(1, Ordering::Relaxed);
+        return;
+    }
+    core.pipe_bidirectional(client, remote, iface).await;
+}
+
+async fn run_udp_associate(mut ctrl: TcpStream, core: Arc<ServerCore>) {
+    let Ok(client_sock) = UdpSocket::bind("127.0.0.1:0").await else {
+        return;
+    };
+    let Ok(local_addr) = client_sock.local_addr() else {
+        return;
+    };
+    let mut reply = Vec::with_capacity(10);
+    reply.extend_from_slice(b"\x05\x00\x00\x01");
+    reply.extend_from_slice(&Ipv4Addr::LOCALHOST.octets());
+    reply.extend_from_slice(&local_addr.port().to_be_bytes());
+    if ctrl.write_all(&reply).await.is_err() {
+        return;
+    }
+
+    let client_sock = Arc::new(client_sock);
+    let client_peer: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
+    let mut remote_sockets: HashMap<usize, (Arc<UdpSocket>, Arc<InterfaceState>)> = HashMap::new();
+    let mut peer_map: HashMap<SocketAddr, usize> = HashMap::new();
+    let mut peer_order: VecDeque<SocketAddr> = VecDeque::new();
+
+    let ifaces_snapshot: Vec<Arc<InterfaceState>> = core.interfaces.lock().unwrap().clone();
+    for iface in ifaces_snapshot.iter() {
+        if iface.is_available() {
+            if let Some(ip) = iface.current_ipv4() {
+                if let Ok(rs) = UdpSocket::bind(SocketAddr::new(IpAddr::V4(ip), 0)).await {
+                    let key = Arc::as_ptr(iface) as usize;
+                    let rs = Arc::new(rs);
+                    let rs_task = rs.clone();
+                    let cs = client_sock.clone();
+                    let cp = client_peer.clone();
+                    let iface_cl = iface.clone();
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 65535];
+                        while let Ok((n, from)) = rs_task.recv_from(&mut buf).await {
+                            let caddr_opt = *cp.lock().unwrap();
+                            if let Some(caddr) = caddr_opt {
+                                if let SocketAddr::V4(v4) = from {
+                                    let mut pkt = Vec::with_capacity(10 + n);
+                                    pkt.extend_from_slice(b"\x00\x00\x00\x01");
+                                    pkt.extend_from_slice(&v4.ip().octets());
+                                    pkt.extend_from_slice(&v4.port().to_be_bytes());
+                                    pkt.extend_from_slice(&buf[..n]);
+                                    let _ = cs.send_to(&pkt, caddr).await;
+                                    iface_cl.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    });
+                    remote_sockets.insert(key, (rs, iface.clone()));
+                }
+            }
+        }
+    }
+
+    let mut ctrl_buf = [0u8; 256];
+    let mut udp_buf = vec![0u8; 65535];
+    loop {
+        tokio::select! {
+            res = ctrl.read(&mut ctrl_buf) => {
+                match res {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            res = client_sock.recv_from(&mut udp_buf) => {
+                let Ok((n, src)) = res else { break; };
+                *client_peer.lock().unwrap() = Some(src);
+                if n < 10 || udp_buf[2] != 0 { continue; }
+                let atyp = udp_buf[3];
+                let (dst_ip, off) = match atyp {
+                    1 if n >= 10 => (Some(IpAddr::V4(Ipv4Addr::new(udp_buf[4], udp_buf[5], udp_buf[6], udp_buf[7]))), 8),
+                    3 => {
+                        let dlen = udp_buf[4] as usize;
+                        if n < 5 + dlen + 2 { continue; }
+                        let host = String::from_utf8_lossy(&udp_buf[5..5 + dlen]).to_string();
+                        let port = u16::from_be_bytes([udp_buf[5 + dlen], udp_buf[6 + dlen]]);
+                        if let Some(addr) = resolve_ipv4(&host, port).await {
+                            let payload = &udp_buf[7 + dlen..n];
+                            send_udp_to_peer(addr, payload, &core, &remote_sockets, &mut peer_map, &mut peer_order).await;
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                };
+                if let Some(ip) = dst_ip {
+                    let port = u16::from_be_bytes([udp_buf[off], udp_buf[off + 1]]);
+                    let payload = &udp_buf[off + 2..n];
+                    send_udp_to_peer(SocketAddr::new(ip, port), payload, &core, &remote_sockets, &mut peer_map, &mut peer_order).await;
+                }
+            }
+        }
+    }
+}
+
+async fn send_udp_to_peer(
+    peer: SocketAddr,
+    payload: &[u8],
+    core: &Arc<ServerCore>,
+    remote_sockets: &HashMap<usize, (Arc<UdpSocket>, Arc<InterfaceState>)>,
+    peer_map: &mut HashMap<SocketAddr, usize>,
+    peer_order: &mut VecDeque<SocketAddr>,
+) {
+    let mut key = peer_map.get(&peer).copied();
+    let valid = key
+        .and_then(|k| remote_sockets.get(&k))
+        .map(|(_, iface)| iface.is_available())
+        .unwrap_or(false);
+    if !valid {
+        let candidates = core.next_interface_order();
+        let chosen = candidates
+            .into_iter()
+            .find(|c| remote_sockets.contains_key(&(Arc::as_ptr(c) as usize)));
+        let Some(c) = chosen else { return; };
+        let k = Arc::as_ptr(&c) as usize;
+        if !peer_map.contains_key(&peer) {
+            if peer_map.len() >= MAX_UDP_PEERS {
+                if let Some(old) = peer_order.pop_front() {
+                    peer_map.remove(&old);
+                }
+            }
+            peer_order.push_back(peer);
+        }
+        peer_map.insert(peer, k);
+        key = Some(k);
+    }
+    if let Some(k) = key {
+        if let Some((sock, iface)) = remote_sockets.get(&k) {
+            if sock.send_to(payload, peer).await.is_ok() {
+                iface.tx_bytes.fetch_add(payload.len() as u64, Ordering::Relaxed);
+            } else {
+                iface.failures.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+fn parse_host_port(authority: &str, default_port: u16) -> (String, u16) {
+    let s = authority.trim();
+    if let Some((h, p)) = s.rsplit_once(':') {
+        if let Ok(port) = p.parse::<u16>() {
+            return (h.to_string(), port);
+        }
+    }
+    (s.to_string(), default_port)
+}
+
+async fn handle_http(first_byte: u8, client: TcpStream, core: Arc<ServerCore>) {
+    let mut reader = BufReader::new(client);
+    let mut line = String::new();
+    if tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or(0)
+        == 0
+    {
+        return;
+    }
+    let full_line = format!("{}{}", first_byte as char, line);
+    let parts: Vec<&str> = full_line.trim().split_whitespace().collect();
+    if parts.len() < 3 {
+        return;
+    }
+    let (method, target, version) = (parts[0].to_uppercase(), parts[1].to_string(), parts[2].to_string());
+
+    let mut headers = Vec::new();
+    let mut host_header = String::new();
+    for _ in 0..64 {
+        let mut hline = String::new();
+        if reader.read_line(&mut hline).await.unwrap_or(0) == 0 {
+            break;
+        }
+        let trimmed = hline.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.is_empty() {
+            break;
+        }
+        let low = trimmed.to_lowercase();
+        if low.starts_with("host:") {
+            host_header = trimmed[5..].trim().to_string();
+        }
+        if low.starts_with("proxy-connection:") || low.starts_with("proxy-authorization:") {
+            continue;
+        }
+        headers.push(trimmed.to_string());
+    }
+
+    let mut client = reader.into_inner();
+    if method == "CONNECT" {
+        let (host, port) = parse_host_port(&target, 443);
+        let Some(addr) = resolve_ipv4(&host, port).await else {
+            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
+            return;
+        };
+        let Some((remote, iface)) = core.open_balanced_connection(addr).await else {
+            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
+            return;
+        };
+        if client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.is_err() {
+            iface.active_conns.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+        core.pipe_bidirectional(client, remote, iface).await;
+    } else {
+        let (host, port, path_q) = if let Some(rest) = target.strip_prefix("http://") {
+            let (auth, pq) = match rest.find('/') {
+                Some(idx) => (&rest[..idx], &rest[idx..]),
+                None => (rest, "/"),
+            };
+            let (h, p) = parse_host_port(auth, 80);
+            (h, p, pq.to_string())
+        } else if !host_header.is_empty() {
+            let (h, p) = parse_host_port(&host_header, 80);
+            (h, p, target.clone())
+        } else {
+            let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n").await;
+            return;
+        };
+
+        let Some(addr) = resolve_ipv4(&host, port).await else {
+            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
+            return;
+        };
+        let Some((mut remote, iface)) = core.open_balanced_connection(addr).await else {
+            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
+            return;
+        };
+        let req_out = format!("{method} {path_q} {version}\r\n{}\r\n\r\n", headers.join("\r\n"));
+        if remote.write_all(req_out.as_bytes()).await.is_err() {
+            iface.active_conns.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+        iface.tx_bytes.fetch_add(req_out.len() as u64, Ordering::Relaxed);
+        core.pipe_bidirectional(client, remote, iface).await;
+    }
+}
+
+pub struct ProxyController {
+    core: Mutex<Option<Arc<ServerCore>>>,
+    running: AtomicBool,
+    port: Mutex<u16>,
+    started_at: Mutex<Option<Instant>>,
+    last_sample: Mutex<Instant>,
+    last_error: Mutex<Option<String>>,
+    telemetry: Mutex<VecDeque<TelemetryRow>>,
+}
+
+impl ProxyController {
+    pub fn new() -> Self {
+        Self {
+            core: Mutex::new(None),
+            running: AtomicBool::new(false),
+            port: Mutex::new(1080),
+            started_at: Mutex::new(None),
+            last_sample: Mutex::new(Instant::now()),
+            last_error: Mutex::new(None),
+            telemetry: Mutex::new(VecDeque::with_capacity(MAX_TELEMETRY_ROWS)),
+        }
+    }
+
+    pub async fn start(&self, configs: Vec<InterfaceConfigInput>, port: u16) -> Result<u16, String> {
+        self.stop();
+        if configs.is_empty() {
+            return Err("Select at least one network interface.".into());
+        }
+
+        let bind_addr = format!("127.0.0.1:{port}");
+        let listener = TcpListener::bind(&bind_addr)
+            .await
+            .map_err(|e| format!("Failed to bind {bind_addr}: {e}"))?;
+        let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+
+        let core = ServerCore::new(&configs);
+        core.record_event("info", format!("Engine started on 127.0.0.1:{actual_port} ({} uplinks)", configs.len()));
+
+        *self.core.lock().unwrap() = Some(core.clone());
+        *self.port.lock().unwrap() = actual_port;
+        *self.started_at.lock().unwrap() = Some(Instant::now());
+        *self.last_sample.lock().unwrap() = Instant::now();
+        *self.last_error.lock().unwrap() = None;
+        self.telemetry.lock().unwrap().clear();
+        self.running.store(true, Ordering::SeqCst);
+
+        // Hot-plug watcher using native network-interface crate (zero subprocesses)
+        let watcher_core = core.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = watcher_core.shutdown.notified() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                }
+                let detected = detect_interfaces();
+                let ifaces = watcher_core.interfaces.lock().unwrap();
+                for iface in ifaces.iter() {
+                    let cur_ip = iface.ip.lock().unwrap().clone();
+                    let found = detected
+                        .iter()
+                        .find(|d| d.name == iface.name)
+                        .or_else(|| detected.iter().find(|d| d.ip == cur_ip));
+                    match found {
+                        None => {
+                            if iface.online.swap(false, Ordering::Relaxed) {
+                                watcher_core.record_event("warn", format!("{} unplugged or offline", iface.label));
+                            }
+                        }
+                        Some(m) => {
+                            let was_offline = !iface.online.swap(true, Ordering::Relaxed);
+                            let ip_changed = cur_ip != m.ip;
+                            if was_offline || ip_changed {
+                                *iface.ip.lock().unwrap() = m.ip.clone();
+                                iface.consecutive_failures.store(0, Ordering::Relaxed);
+                                iface.cooldown_until_ms.store(0, Ordering::Relaxed);
+                                watcher_core.record_event("info", format!("{} online at {}", iface.label, m.ip));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        // Main accept loop
+        let accept_core = core.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = accept_core.shutdown.notified() => break,
+                    res = listener.accept() => {
+                        if let Ok((stream, _)) = res {
+                            let c = accept_core.clone();
+                            tokio::spawn(handle_client(stream, c));
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(actual_port)
+    }
+
+    pub fn stop(&self) {
+        if self.running.swap(false, Ordering::SeqCst) {
+            if let Some(core) = self.core.lock().unwrap().take() {
+                core.shutdown.notify_waiters();
+            }
+        }
+    }
+
+    pub fn update_config(&self, configs: Vec<InterfaceConfigInput>) -> bool {
+        if let Some(core) = self.core.lock().unwrap().as_ref() {
+            core.update_configs(&configs);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn get_status(&self) -> ProxyStatus {
+        let mut last = self.last_sample.lock().unwrap();
+        let dt = last.elapsed().as_secs_f64().max(0.2);
+        *last = Instant::now();
+
+        let port = *self.port.lock().unwrap();
+        let err = self.last_error.lock().unwrap().clone();
+        if !self.running.load(Ordering::SeqCst) {
+            return ProxyStatus {
+                running: false,
+                host: "127.0.0.1".into(),
+                port,
+                uptime_sec: 0,
+                total_rx_mbps: 0.0,
+                total_tx_mbps: 0.0,
+                total_rx_mbs: 0.0,
+                total_active_conns: 0,
+                interfaces: Vec::new(),
+                events: Vec::new(),
+                error: err,
+            };
+        }
+
+        let core_opt = self.core.lock().unwrap().clone();
+        let Some(core) = core_opt else {
+            return ProxyStatus {
+                running: false,
+                host: "127.0.0.1".into(),
+                port,
+                uptime_sec: 0,
+                total_rx_mbps: 0.0,
+                total_tx_mbps: 0.0,
+                total_rx_mbs: 0.0,
+                total_active_conns: 0,
+                interfaces: Vec::new(),
+                events: Vec::new(),
+                error: err,
+            };
+        };
+
+        let now = now_ms();
+        let mut total_rx_mbps = 0.0;
+        let mut total_tx_mbps = 0.0;
+        let mut total_rx_mbs = 0.0;
+        let mut total_active_conns = 0u64;
+        let mut list = Vec::new();
+
+        let ifaces_snapshot: Vec<Arc<InterfaceState>> = core.interfaces.lock().unwrap().clone();
+    for iface in ifaces_snapshot.iter() {
+            let rx = iface.rx_bytes.load(Ordering::Relaxed);
+            let tx = iface.tx_bytes.load(Ordering::Relaxed);
+            let prev_rx = iface.last_rx_bytes.swap(rx, Ordering::Relaxed);
+            let prev_tx = iface.last_tx_bytes.swap(tx, Ordering::Relaxed);
+            let drx = rx.saturating_sub(prev_rx) as f64;
+            let dtx = tx.saturating_sub(prev_tx) as f64;
+
+            let rx_mbps = ((drx * 8.0) / (dt * 1_000_000.0) * 100.0).round() / 100.0;
+            let tx_mbps = ((dtx * 8.0) / (dt * 1_000_000.0) * 100.0).round() / 100.0;
+            total_rx_mbps += rx_mbps;
+            total_tx_mbps += tx_mbps;
+            total_rx_mbs += drx / (dt * 1_048_576.0);
+            let ac = iface.active_conns.load(Ordering::Relaxed);
+            total_active_conns += ac;
+
+            let cd = iface.cooldown_until_ms.load(Ordering::Relaxed);
+            let cooldown_sec = if cd > now {
+                ((cd - now) as f64 / 100.0).round() / 10.0
+            } else {
+                0.0
+            };
+
+            list.push(InterfaceSnapshot {
+                ip: iface.ip.lock().unwrap().clone(),
+                name: iface.name.clone(),
+                label: iface.label.clone(),
+                enabled: iface.enabled.load(Ordering::Relaxed),
+                online: iface.online.load(Ordering::Relaxed),
+                weight: iface.weight.load(Ordering::Relaxed),
+                cap_bytes: iface.cap_bytes.load(Ordering::Relaxed),
+                cap_reached: iface.cap_reached(),
+                cooldown_sec,
+                rx_mbps,
+                tx_mbps,
+                rx_bytes: rx,
+                tx_bytes: tx,
+                active_conns: ac,
+                total_conns: iface.total_conns.load(Ordering::Relaxed),
+                failures: iface.failures.load(Ordering::Relaxed),
+            });
+        }
+
+        let ts = format_hms();
+        let mut telem = self.telemetry.lock().unwrap();
+        for item in &list {
+            if telem.len() >= MAX_TELEMETRY_ROWS {
+                telem.pop_front();
+            }
+            telem.push_back(TelemetryRow {
+                timestamp: ts.clone(),
+                label: item.label.clone(),
+                ip: item.ip.clone(),
+                rx_mbps: item.rx_mbps,
+                tx_mbps: item.tx_mbps,
+                rx_bytes: item.rx_bytes,
+                tx_bytes: item.tx_bytes,
+                active_conns: item.active_conns,
+                failures: item.failures,
+                total_rx_mbps: (total_rx_mbps * 100.0).round() / 100.0,
+                total_tx_mbps: (total_tx_mbps * 100.0).round() / 100.0,
+            });
+        }
+
+        let uptime_sec = self
+            .started_at
+            .lock()
+            .unwrap()
+            .map(|t| t.elapsed().as_secs())
+            .unwrap_or(0);
+
+        let events_vec: Vec<EngineEvent> = core.events.lock().unwrap().iter().cloned().collect();
+        ProxyStatus {
+            running: true,
+            host: "127.0.0.1".into(),
+            port,
+            uptime_sec,
+            total_rx_mbps: (total_rx_mbps * 100.0).round() / 100.0,
+            total_tx_mbps: (total_tx_mbps * 100.0).round() / 100.0,
+            total_rx_mbs: (total_rx_mbs * 100.0).round() / 100.0,
+            total_active_conns,
+            interfaces: list,
+            events: events_vec,
+            error: err,
+        }
+    }
+
+    pub fn export_csv(&self) -> String {
+        let mut out = String::from("timestamp,interface,ip,rx_mbps,tx_mbps,rx_bytes,tx_bytes,active_conns,failures,total_rx_mbps,total_tx_mbps\n");
+        for r in self.telemetry.lock().unwrap().iter() {
+            out.push_str(&format!(
+                "{},{},{},{},{},{},{},{},{},{},{}\n",
+                r.timestamp, r.label, r.ip, r.rx_mbps, r.tx_mbps, r.rx_bytes, r.tx_bytes, r.active_conns, r.failures, r.total_rx_mbps, r.total_tx_mbps
+            ));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn spawn_tcp_echo() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = s.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if s.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn socks5_tcp_and_weighted_rr() {
+        let echo = spawn_tcp_echo().await;
+        let ctrl = ProxyController::new();
+        let port = ctrl
+            .start(
+                vec![
+                    InterfaceConfigInput {
+                        ip: "127.0.0.1".into(),
+                        name: Some("Primary".into()),
+                        label: Some("Primary".into()),
+                        weight: Some(2),
+                        max_gb: None,
+                        cap_bytes: None,
+                        enabled: Some(true),
+                    },
+                    InterfaceConfigInput {
+                        ip: "127.0.0.1".into(),
+                        name: Some("Secondary".into()),
+                        label: Some("Secondary".into()),
+                        weight: Some(1),
+                        max_gb: None,
+                        cap_bytes: None,
+                        enabled: Some(true),
+                    },
+                ],
+                0,
+            )
+            .await
+            .unwrap();
+
+        for i in 0..3 {
+            let mut s = TcpStream::connect(format!("127.0.0.1:{port}")).await.unwrap();
+            s.write_all(b"\x05\x01\x00").await.unwrap();
+            let mut resp = [0u8; 2];
+            s.read_exact(&mut resp).await.unwrap();
+            assert_eq!(&resp, b"\x05\x00");
+
+            let mut req = vec![5, 1, 0, 1];
+            req.extend_from_slice(&Ipv4Addr::LOCALHOST.octets());
+            req.extend_from_slice(&echo.port().to_be_bytes());
+            s.write_all(&req).await.unwrap();
+            let mut rep = [0u8; 10];
+            s.read_exact(&mut rep).await.unwrap();
+            assert_eq!(&rep[..2], b"\x05\x00");
+
+            let msg = format!("msg-{i}");
+            s.write_all(msg.as_bytes()).await.unwrap();
+            let mut got = vec![0u8; msg.len()];
+            s.read_exact(&mut got).await.unwrap();
+            assert_eq!(got, msg.as_bytes());
+        }
+
+        let st = ctrl.get_status();
+        assert_eq!(st.interfaces[0].total_conns, 2);
+        assert_eq!(st.interfaces[1].total_conns, 1);
+        ctrl.stop();
+    }
+
+    #[tokio::test]
+    async fn http_connect_tunnel() {
+        let echo = spawn_tcp_echo().await;
+        let ctrl = ProxyController::new();
+        let port = ctrl
+            .start(
+                vec![InterfaceConfigInput {
+                    ip: "127.0.0.1".into(),
+                    name: Some("LinkA".into()),
+                    label: None,
+                    weight: Some(1),
+                    max_gb: None,
+                    cap_bytes: None,
+                    enabled: Some(true),
+                }],
+                0,
+            )
+            .await
+            .unwrap();
+
+        let mut s = TcpStream::connect(format!("127.0.0.1:{port}")).await.unwrap();
+        let req = format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", echo.port(), echo.port());
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = [0u8; 64];
+        let n = s.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).contains("200 Connection Established"));
+
+        s.write_all(b"tunnel-ok").await.unwrap();
+        let mut out = [0u8; 9];
+        s.read_exact(&mut out).await.unwrap();
+        assert_eq!(&out, b"tunnel-ok");
+        ctrl.stop();
+    }
+
+    #[tokio::test]
+    async fn data_cap_skips_exhausted_interface() {
+        let echo = spawn_tcp_echo().await;
+        let ctrl = ProxyController::new();
+        let port = ctrl
+            .start(
+                vec![
+                    InterfaceConfigInput {
+                        ip: "127.0.0.1".into(),
+                        name: Some("Capped".into()),
+                        label: None,
+                        weight: Some(1),
+                        max_gb: None,
+                        cap_bytes: Some(8),
+                        enabled: Some(true),
+                    },
+                    InterfaceConfigInput {
+                        ip: "127.0.0.1".into(),
+                        name: Some("Backup".into()),
+                        label: None,
+                        weight: Some(1),
+                        max_gb: None,
+                        cap_bytes: Some(0),
+                        enabled: Some(true),
+                    },
+                ],
+                0,
+            )
+            .await
+            .unwrap();
+
+        for _ in 0..3 {
+            let mut s = TcpStream::connect(format!("127.0.0.1:{port}")).await.unwrap();
+            let req = format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", echo.port(), echo.port());
+            s.write_all(req.as_bytes()).await.unwrap();
+            let mut buf = [0u8; 64];
+            let _ = s.read(&mut buf).await.unwrap();
+            s.write_all(b"0123456789ab").await.unwrap();
+            let mut out = [0u8; 12];
+            s.read_exact(&mut out).await.unwrap();
+        }
+
+        let st = ctrl.get_status();
+        assert!(st.interfaces[0].cap_reached);
+        assert_eq!(st.interfaces[0].total_conns, 1);
+        assert_eq!(st.interfaces[1].total_conns, 2);
+        ctrl.stop();
+    }
+
+    #[tokio::test]
+    async fn live_toggle_and_csv_export() {
+        let ctrl = ProxyController::new();
+        let _port = ctrl
+            .start(
+                vec![
+                    InterfaceConfigInput {
+                        ip: "127.0.0.1".into(),
+                        name: Some("A".into()),
+                        label: None,
+                        weight: Some(1),
+                        max_gb: None,
+                        cap_bytes: None,
+                        enabled: Some(true),
+                    },
+                    InterfaceConfigInput {
+                        ip: "127.0.0.1".into(),
+                        name: Some("B".into()),
+                        label: None,
+                        weight: Some(1),
+                        max_gb: None,
+                        cap_bytes: None,
+                        enabled: Some(true),
+                    },
+                ],
+                0,
+            )
+            .await
+            .unwrap();
+
+        ctrl.update_config(vec![
+            InterfaceConfigInput {
+                ip: "127.0.0.1".into(),
+                name: Some("A".into()),
+                label: None,
+                weight: Some(1),
+                max_gb: None,
+                cap_bytes: None,
+                enabled: Some(false),
+            },
+            InterfaceConfigInput {
+                ip: "127.0.0.1".into(),
+                name: Some("B".into()),
+                label: None,
+                weight: Some(3),
+                max_gb: None,
+                cap_bytes: None,
+                enabled: Some(true),
+            },
+        ]);
+
+        let st = ctrl.get_status();
+        assert!(!st.interfaces[0].enabled);
+        assert_eq!(st.interfaces[1].weight, 3);
+        let csv = ctrl.export_csv();
+        assert!(csv.contains("timestamp,interface,ip,rx_mbps"));
+        ctrl.stop();
+    }
+}
