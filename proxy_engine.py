@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from net_utils import detect_interfaces
 
@@ -316,6 +317,8 @@ class DualNetSocks5Server:
             first_byte = await asyncio.wait_for(client_reader.readexactly(1), timeout=10.0)
             if first_byte == b"\x05":
                 remote_writer, chosen_iface, udp_relay = await self._handle_socks5(client_reader, client_writer)
+            elif first_byte.isalpha():
+                remote_writer, chosen_iface = await self._handle_http(first_byte, client_reader, client_writer)
             else:
                 client_writer.close()
                 return
@@ -406,6 +409,87 @@ class DualNetSocks5Server:
         t2 = asyncio.create_task(self.pipe(remote_reader, client_writer, chosen_iface, is_rx=True))
         await asyncio.gather(t1, t2, return_exceptions=True)
         return remote_writer, chosen_iface, None
+
+    @staticmethod
+    def _parse_host_port(authority: str, default_port: int) -> tuple[str, int]:
+        authority = authority.strip()
+        if authority.startswith("["):
+            end = authority.find("]")
+            host = authority[1:end] if end != -1 else authority
+            rest = authority[end + 1 :] if end != -1 else ""
+            port = int(rest[1:]) if rest.startswith(":") and rest[1:].isdigit() else default_port
+            return host, port
+        if ":" in authority:
+            host, port_str = authority.rsplit(":", 1)
+            if port_str.isdigit():
+                return host, int(port_str)
+        return authority, default_port
+
+    async def _handle_http(
+        self, first_byte: bytes, client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter
+    ):
+        rest_line = await asyncio.wait_for(client_reader.readuntil(b"\n"), timeout=10.0)
+        req_line = (first_byte + rest_line).decode("latin-1").strip()
+        parts = req_line.split()
+        if len(parts) < 3:
+            return None, None
+        method, target, version = parts[0].upper(), parts[1], parts[2]
+
+        headers: list[str] = []
+        host_header = ""
+        for _ in range(64):
+            line_bytes = await asyncio.wait_for(client_reader.readuntil(b"\n"), timeout=10.0)
+            line = line_bytes.decode("latin-1").rstrip("\r\n")
+            if not line:
+                break
+            low = line.lower()
+            if low.startswith("host:"):
+                host_header = line.split(":", 1)[1].strip()
+            if low.startswith("proxy-connection:") or low.startswith("proxy-authorization:"):
+                continue
+            headers.append(line)
+
+        if method == "CONNECT":
+            target_host, target_port = self._parse_host_port(target, 443)
+            remote_reader, remote_writer, chosen_iface = await self._open_balanced_connection(target_host, target_port)
+            if remote_reader is None or remote_writer is None or chosen_iface is None:
+                client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+                await client_writer.drain()
+                return None, None
+            client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            await client_writer.drain()
+        else:
+            parsed = urlsplit(target)
+            if parsed.hostname:
+                target_host = parsed.hostname
+                target_port = parsed.port or 80
+            elif host_header:
+                target_host, target_port = self._parse_host_port(host_header, 80)
+            else:
+                client_writer.write(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                await client_writer.drain()
+                return None, None
+
+            path_query = parsed.path or "/"
+            if parsed.query:
+                path_query = f"{path_query}?{parsed.query}"
+
+            remote_reader, remote_writer, chosen_iface = await self._open_balanced_connection(target_host, target_port)
+            if remote_reader is None or remote_writer is None or chosen_iface is None:
+                client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+                await client_writer.drain()
+                return None, None
+
+            outbound = f"{method} {path_query} {version}\r\n" + "\r\n".join(headers) + "\r\n\r\n"
+            raw_out = outbound.encode("latin-1")
+            remote_writer.write(raw_out)
+            await remote_writer.drain()
+            chosen_iface.tx_bytes += len(raw_out)
+
+        t1 = asyncio.create_task(self.pipe(client_reader, remote_writer, chosen_iface, is_rx=False))
+        t2 = asyncio.create_task(self.pipe(remote_reader, client_writer, chosen_iface, is_rx=True))
+        await asyncio.gather(t1, t2, return_exceptions=True)
+        return remote_writer, chosen_iface
 
 
 class ProxyController:
