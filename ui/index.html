@@ -425,6 +425,7 @@
                 <span>THROUGHPUT TELEMETRY (MBPS)</span>
                 <div style="display:flex;align-items:center;gap:10px;">
                   <div id="chartLegend" style="display:flex;gap:10px;text-transform:none;"></div>
+                  <span id="speedPill" style="display:none;padding:2px 7px;border-radius:3px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.3);color:var(--emerald);font-family:var(--mono);font-size:10px;font-weight:700;"></span>
                   <button id="speedTestBtn" class="btn-flat" style="padding:2px 8px;font-size:10px;font-family:var(--mono);" onclick="runSpeedTest()">SPEED TEST (5s)</button>
                   <div class="seg">
                     <button id="mRx" class="active" onclick="setMode('rx')">RX</button>
@@ -527,6 +528,21 @@
               <div class="set-row">
                 <div><div class="set-lbl">Appearance Theme</div><div class="set-sub">Switch between Dark and Light interface</div></div>
                 <button id="themeBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleTheme()">DARK</button>
+              </div>
+              <div class="set-row">
+                <div><div class="set-lbl">Downloads Save Folder</div><div class="set-sub" id="setDlSub">Default: ~/Downloads/DualNet</div></div>
+                <div style="display:flex;gap:6px;">
+                  <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="pickDlFolder()">Browse...</button>
+                  <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="openDlFolder()">Open</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <div><div class="set-lbl">Quick Start Guide</div><div class="set-sub">Show the 3-step setup banner on Overview</div></div>
+                <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="showGuide()">Show Again</button>
+              </div>
+              <div class="set-row">
+                <div><div class="set-lbl">About DualNet</div><div class="set-sub">v2.0.0 — Zero-VPS Multi-WAN Load Balancer &amp; Downloader</div></div>
+                <span style="font-family:var(--mono);font-size:10px;color:var(--emerald);font-weight:700;">v2.0.0</span>
               </div>
             </section>
           </div>
@@ -993,6 +1009,12 @@
       if (g) g.style.display = "none";
       try { localStorage.setItem("dualnet.hideGuide", "1"); } catch {}
     }
+    function showGuide() {
+      const g = document.getElementById("guideBanner");
+      if (g) g.style.display = "flex";
+      try { localStorage.removeItem("dualnet.hideGuide"); } catch {}
+      setPage("overview");
+    }
     if (localStorage.getItem("dualnet.hideGuide") === "1") {
       const g = document.getElementById("guideBanner");
       if (g) g.style.display = "none";
@@ -1113,6 +1135,12 @@
         const res = await invoke("run_speed_test", { interfaces: chosen });
         const parts = res.links.map(l => `${l.label}: ${l.ok ? l.mbps.toFixed(1) + " Mbps" : (l.error || "ERR")}`);
         const summary = `COMBINED ${res.total_mbps.toFixed(1)} Mbps (${res.duration_sec}s) — ` + parts.join(" • ");
+        const pill = document.getElementById("speedPill");
+        if (pill) {
+          pill.style.display = "inline-block";
+          pill.textContent = `LAST: ${res.total_mbps.toFixed(1)} Mbps`;
+          pill.title = summary;
+        }
         showToast(summary, true);
       } catch (e) {
         showToast("Speed test failed: " + e);
@@ -1343,12 +1371,16 @@
           portIn.disabled = !!st.running;
           portIn.title = st.running ? "Stop engine to change port" : "Local SOCKS5/HTTP proxy port (1024-65535)";
         }
+        const tag = document.querySelector(".state-tag");
         if (st.running) {
           led.classList.add("on");
+          if (tag) { tag.style.borderColor = "rgba(16,185,129,0.35)"; tag.style.color = "var(--emerald)"; }
           stTxt.textContent = st.tun_mode ? "TUN ACTIVE" : (st.sys_proxy ? `SYS :${st.port}` : `ACTIVE :${st.port}`);
           btn.textContent = "Stop Engine"; btn.className = "btn-halt";
         } else {
-          led.classList.remove("on"); stTxt.textContent = "STANDBY";
+          led.classList.remove("on");
+          if (tag) { tag.style.borderColor = "var(--line)"; tag.style.color = "var(--text)"; }
+          stTxt.textContent = "STANDBY";
           btn.textContent = "Start Engine"; btn.className = "btn-go";
         }
 
