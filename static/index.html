@@ -145,6 +145,37 @@
       font-family: monospace; background: #0b0f17; border: 1px solid var(--border);
       padding: 6px 10px; border-radius: 8px; color: var(--text); font-size: 13px;
     }
+    .cap-bar {
+      height: 4px; width: 100%; border-radius: 999px; background: rgba(255,255,255,0.07);
+      overflow: hidden; margin-bottom: 12px; display: none;
+    }
+    .cap-bar.show { display: block; }
+    .cap-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.3s ease; }
+
+    .seg-group {
+      display: inline-flex; background: #0b0f17; border: 1px solid var(--border);
+      border-radius: 8px; padding: 2px; gap: 2px;
+    }
+    .seg-btn {
+      padding: 4px 10px; font-size: 12px; border-radius: 6px; background: transparent; color: var(--muted);
+    }
+    .seg-btn.active { background: var(--panel-2); color: var(--text); }
+
+    .presets-grid {
+      display: none; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border);
+    }
+    .presets-grid.show { display: grid; }
+    .preset-item {
+      background: #0b0f17; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+      font-size: 12px;
+    }
+    .preset-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; color: var(--text); font-weight: 600; }
+    .preset-cmd { font-family: monospace; color: var(--muted); word-break: break-all; line-height: 1.4; }
+
+    .code-chip.copyable { cursor: pointer; transition: border-color 0.15s; }
+    .code-chip.copyable:hover { border-color: var(--accent); }
+
     input[type="number"] {
       width: 82px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border);
       background: #0b0f17; color: var(--text); font-size: 13px; font-family: monospace;
@@ -203,10 +234,16 @@
 
     <div class="card">
       <div class="card-header">
-        <div class="card-title">Live Per-Interface Download Speed (Mbps)</div>
-        <div id="chartLegend" style="font-size:12px;color:var(--muted);display:flex;gap:14px;"></div>
+        <div class="card-title">Live Per-Interface Throughput (Mbps)</div>
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+          <div id="chartLegend" style="font-size:12px;color:var(--muted);display:flex;gap:14px;"></div>
+          <div class="seg-group">
+            <button id="modeRx" class="seg-btn active" onclick="setChartMode('rx')">Download</button>
+            <button id="modeTx" class="seg-btn" onclick="setChartMode('tx')">Upload</button>
+          </div>
+        </div>
       </div>
-      <canvas id="speedChart" width="1060" height="180"></canvas>
+      <canvas id="speedChart" width="1060" height="190"></canvas>
     </div>
 
     <div class="card">
@@ -222,11 +259,31 @@
         <div>
           <strong style="color:var(--text)">Proxy Settings (FDM / qBittorrent / CLI):</strong>
           Type <span class="code-chip">SOCKS5 / HTTP</span> &nbsp;
-          Host <span class="code-chip">127.0.0.1</span> &nbsp;
-          Port <span id="chipPort" class="code-chip">1080</span> &nbsp;
+          Endpoint <span id="chipEndpoint" class="code-chip copyable" onclick="copyText('127.0.0.1:' + (document.getElementById('portInput').value || 1080), this)" title="Click to copy">127.0.0.1:<span id="chipPort">1080</span></span> &nbsp;
           Auth <span class="code-chip">None</span>
         </div>
-        <div>Tip: After starting DualNet, <strong>Pause &amp; Resume</strong> your torrent so connections route through the proxy.</div>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span>Tip: Pause &amp; Resume active torrents after starting.</span>
+          <button class="btn-ghost btn-sm" onclick="togglePresets()">App Presets</button>
+        </div>
+      </div>
+      <div id="presetsGrid" class="presets-grid">
+        <div class="preset-item">
+          <div class="preset-head"><span>qBittorrent / FDM</span></div>
+          <div class="preset-cmd">SOCKS5 • Host: 127.0.0.1 • Port: <span class="p-port">1080</span> (Enable TCP-only if ISP throttles uTP)</div>
+        </div>
+        <div class="preset-item">
+          <div class="preset-head"><span>aria2c</span><button class="btn-ghost btn-sm" onclick="copyPreset('aria2c', this)">Copy</button></div>
+          <div class="preset-cmd" id="cmd-aria2c">aria2c -x 16 -s 16 --all-proxy=http://127.0.0.1:1080 &lt;URL&gt;</div>
+        </div>
+        <div class="preset-item">
+          <div class="preset-head"><span>yt-dlp</span><button class="btn-ghost btn-sm" onclick="copyPreset('ytdlp', this)">Copy</button></div>
+          <div class="preset-cmd" id="cmd-ytdlp">yt-dlp --proxy socks5://127.0.0.1:1080 &lt;URL&gt;</div>
+        </div>
+        <div class="preset-item">
+          <div class="preset-head"><span>curl (HTTP / SOCKS5)</span><button class="btn-ghost btn-sm" onclick="copyPreset('curl', this)">Copy</button></div>
+          <div class="preset-cmd" id="cmd-curl">curl -x http://127.0.0.1:1080 https://example.com</div>
+        </div>
       </div>
     </div>
   </div>
@@ -236,10 +293,59 @@
     let detected = [];
     let selectedState = {}; // ip -> { enabled, weight, label }
     let proxyRunning = false;
-    let history = {}; // ip -> array of last 60 rx_mbps values
-
+    let chartMode = "rx";
+    let rxHistory = {};
+    let txHistory = {};
+    let lastInterfaces = [];
     let configLoaded = false;
     let updateTimer = null;
+
+    function fmtUptime(sec) {
+      sec = Math.max(0, Math.floor(sec || 0));
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = sec % 60;
+      if (h > 0) return `${h}h ${m}m ${s}s`;
+      if (m > 0) return `${m}m ${s}s`;
+      return `${s}s`;
+    }
+
+    function copyText(text, el) {
+      navigator.clipboard?.writeText(text).then(() => {
+        if (!el) return;
+        const prev = el.innerHTML;
+        el.textContent = "Copied!";
+        setTimeout(() => { el.innerHTML = prev; }, 900);
+      }).catch(() => {});
+    }
+
+    function togglePresets() {
+      document.getElementById("presetsGrid").classList.toggle("show");
+      syncPresetPort();
+    }
+
+    function syncPresetPort() {
+      const p = document.getElementById("portInput").value || 1080;
+      document.querySelectorAll(".p-port").forEach(el => el.textContent = p);
+      const a = document.getElementById("cmd-aria2c");
+      const y = document.getElementById("cmd-ytdlp");
+      const c = document.getElementById("cmd-curl");
+      if (a) a.textContent = `aria2c -x 16 -s 16 --all-proxy=http://127.0.0.1:${p} <URL>`;
+      if (y) y.textContent = `yt-dlp --proxy socks5://127.0.0.1:${p} <URL>`;
+      if (c) c.textContent = `curl -x http://127.0.0.1:${p} https://example.com`;
+    }
+
+    function copyPreset(key, btn) {
+      const el = document.getElementById("cmd-" + key);
+      if (el) copyText(el.textContent, btn);
+    }
+
+    function setChartMode(mode) {
+      chartMode = mode;
+      document.getElementById("modeRx").classList.toggle("active", mode === "rx");
+      document.getElementById("modeTx").classList.toggle("active", mode === "tx");
+      drawChart(lastInterfaces);
+    }
 
     function fmtBytes(bytes) {
       if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + " KB";
@@ -338,6 +444,9 @@
             <div><div class="m-label">Download</div><div class="m-val" id="rx-${idx}">${live.rx_mbps.toFixed(2)} Mbps</div></div>
             <div><div class="m-label">Upload</div><div class="m-val" id="tx-${idx}">${live.tx_mbps.toFixed(2)} Mbps</div></div>
             <div><div class="m-label">Conns / Data</div><div class="m-val" id="cd-${idx}">${live.active_conns} / ${fmtBytes(live.rx_bytes)}</div></div>
+          </div>
+          <div class="cap-bar ${live.cap_bytes > 0 ? "show" : ""}" id="capbar-${idx}">
+            <div class="cap-fill" id="capfill-${idx}"></div>
           </div>
           <div class="iface-footer">
             <div class="weight-wrap">
@@ -452,7 +561,9 @@
       const data = await res.json();
       btn.disabled = false;
       if (!data.ok) alert("Failed to start proxy: " + data.error);
-      history = {};
+      rxHistory = {};
+      txHistory = {};
+      syncPresetPort();
       pollStatus();
     }
 
@@ -462,21 +573,21 @@
       const w = canvas.width, h = canvas.height;
       ctx.clearRect(0, 0, w, h);
 
+      const store = chartMode === "tx" ? txHistory : rxHistory;
       let maxVal = 10;
       for (const iface of interfaces) {
-        const arr = history[iface.name || iface.label] || [];
+        const arr = store[iface.name || iface.label] || [];
         for (const v of arr) if (v > maxVal) maxVal = v;
       }
       maxVal = Math.ceil(maxVal * 1.15);
 
-      // Grid lines
       ctx.strokeStyle = "#1e293b";
       ctx.lineWidth = 1;
       ctx.fillStyle = "#64748b";
       ctx.font = "11px monospace";
       for (let g = 0; g <= 4; g++) {
-        const y = h - 18 - ((h - 32) * g / 4);
-        ctx.beginPath(); ctx.moveTo(42, y); ctx.lineTo(w - 10, y); ctx.stroke();
+        const y = h - 20 - ((h - 36) * g / 4);
+        ctx.beginPath(); ctx.moveTo(44, y); ctx.lineTo(w - 10, y); ctx.stroke();
         ctx.fillText(((maxVal * g) / 4).toFixed(0) + "M", 4, y + 4);
       }
 
@@ -485,20 +596,38 @@
 
       interfaces.forEach((iface, idx) => {
         const color = COLORS[idx % COLORS.length];
-        legend.innerHTML += `<span style="color:${color}">● ${iface.label} (${iface.rx_mbps.toFixed(1)} Mbps)</span>`;
-        const arr = history[iface.name || iface.label] || [];
+        const metricVal = chartMode === "tx" ? iface.tx_mbps : iface.rx_mbps;
+        legend.innerHTML += `<span style="color:${color}">● ${iface.label} (${metricVal.toFixed(1)} Mbps)</span>`;
+        const arr = store[iface.name || iface.label] || [];
         if (arr.length < 2) return;
 
+        const pts = arr.map((val, i) => ({
+          x: 44 + ((w - 56) * i / 59),
+          y: h - 20 - ((h - 36) * (val / maxVal)),
+        }));
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length - 1; i++) {
+          const xc = (pts[i].x + pts[i + 1].x) / 2;
+          const yc = (pts[i].y + pts[i + 1].y) / 2;
+          ctx.quadraticCurveTo(pts[i].x, pts[i].y, xc, yc);
+        }
+        ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
         ctx.strokeStyle = color;
         ctx.lineWidth = 2.4;
-        ctx.beginPath();
-        arr.forEach((val, i) => {
-          const x = 42 + ((w - 54) * i / 59);
-          const y = h - 18 - ((h - 32) * (val / maxVal));
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        });
         ctx.stroke();
+
+        ctx.lineTo(pts[pts.length - 1].x, h - 20);
+        ctx.lineTo(pts[0].x, h - 20);
+        ctx.closePath();
+        const grad = ctx.createLinearGradient(0, 16, 0, h - 20);
+        grad.addColorStop(0, color + "38");
+        grad.addColorStop(1, color + "00");
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.restore();
       });
     }
 
@@ -527,17 +656,21 @@
         document.getElementById("totalMbps").textContent = st.total_rx_mbps.toFixed(2) + " Mbps";
         document.getElementById("totalTxMbps").textContent = st.total_tx_mbps.toFixed(2) + " Mbps";
         document.getElementById("totalConns").textContent = st.total_active_conns;
-        document.getElementById("uptimeText").textContent = "Uptime: " + st.uptime_sec + "s";
+        document.getElementById("uptimeText").textContent = "Uptime: " + fmtUptime(st.uptime_sec);
 
         let totalBytes = 0;
         const statsMap = {};
-        for (const iface of st.interfaces || []) {
+        lastInterfaces = st.interfaces || [];
+        for (const iface of lastInterfaces) {
           const key = iface.name || iface.label;
           totalBytes += iface.rx_bytes;
           statsMap[key] = iface;
-          if (!history[key]) history[key] = new Array(60).fill(0);
-          history[key].push(iface.rx_mbps);
-          if (history[key].length > 60) history[key].shift();
+          if (!rxHistory[key]) rxHistory[key] = new Array(60).fill(0);
+          if (!txHistory[key]) txHistory[key] = new Array(60).fill(0);
+          rxHistory[key].push(iface.rx_mbps);
+          txHistory[key].push(iface.tx_mbps);
+          if (rxHistory[key].length > 60) rxHistory[key].shift();
+          if (txHistory[key].length > 60) txHistory[key].shift();
         }
         document.getElementById("totalData").textContent = fmtBytes(totalBytes);
 
@@ -550,12 +683,24 @@
           const cdEl = document.getElementById("cd-" + idx);
           const ipEl = document.getElementById("ip-" + idx);
           const onEl = document.getElementById("online-" + idx);
+          const capBar = document.getElementById("capbar-" + idx);
+          const capFill = document.getElementById("capfill-" + idx);
           if (rxEl) rxEl.textContent = live.rx_mbps.toFixed(2) + " Mbps";
           if (txEl) txEl.textContent = live.tx_mbps.toFixed(2) + " Mbps";
           const usedBytes = (live.rx_bytes || 0) + (live.tx_bytes || 0);
           if (cdEl) cdEl.textContent = live.cap_bytes > 0
             ? `${live.active_conns} / ${fmtBytes(usedBytes)} of ${fmtBytes(live.cap_bytes)}`
             : `${live.active_conns} / ${fmtBytes(live.rx_bytes)}`;
+          if (capBar && capFill) {
+            if (live.cap_bytes > 0) {
+              capBar.classList.add("show");
+              const pct = Math.min(100, (usedBytes / live.cap_bytes) * 100);
+              capFill.style.width = pct.toFixed(1) + "%";
+              capFill.style.background = pct >= 100 ? "var(--red)" : (pct >= 80 ? "var(--amber)" : "var(--accent)");
+            } else {
+              capBar.classList.remove("show");
+            }
+          }
           if (ipEl && live.ip) ipEl.textContent = `${live.ip}${iface.link_speed ? " • " + iface.link_speed : ""}`;
           if (onEl) {
             onEl.style.display = "inline-block";
