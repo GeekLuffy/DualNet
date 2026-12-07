@@ -448,6 +448,7 @@
                 <span>TURBO DOWNLOADS // MULTI-SEGMENT HTTP RANGE SPLITTER</span>
                 <div style="display:flex;gap:6px;">
                   <button id="clipWatchBtn" class="btn-flat" style="padding:2px 8px;font-size:9px;font-family:var(--mono);" onclick="toggleClipWatch()" title="Auto-grab copied .zip/.iso/.exe/.msi/.7z URLs on focus">CLIP WATCH: OFF</button>
+                  <button class="btn-flat" style="padding:2px 8px;font-size:9px;font-family:var(--mono);" onclick="clearFinishedDl()" title="Remove all completed, cancelled, and failed downloads">Clear Finished</button>
                   <button class="btn-flat" style="padding:2px 8px;font-size:9px;font-family:var(--mono);" onclick="openDlFolder()">Open Folder</button>
                 </div>
               </div>
@@ -782,6 +783,11 @@
     async function removeDl(id) {
       if (!invoke) return;
       await invoke("remove_download", { id });
+      pollDownloads();
+    }
+    async function clearFinishedDl() {
+      if (!invoke) return;
+      await invoke("clear_finished_downloads");
       pollDownloads();
     }
     async function retryDl(id) {

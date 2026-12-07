@@ -318,6 +318,11 @@ fn remove_download(state: State<AppState>, id: u64) {
 }
 
 #[tauri::command]
+fn clear_finished_downloads(state: State<AppState>) {
+    state.downloads.clear_finished();
+}
+
+#[tauri::command]
 async fn retry_download(
     state: State<'_, AppState>,
     id: u64,
@@ -449,6 +454,7 @@ fn main() {
             pause_download,
             resume_download,
             remove_download,
+            clear_finished_downloads,
             retry_download,
             get_auto_start_status,
             set_auto_start_status

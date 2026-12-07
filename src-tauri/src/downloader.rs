@@ -211,6 +211,14 @@ impl DownloadManager {
         tasks.retain(|t| t.id != id);
     }
 
+    pub fn clear_finished(&self) {
+        let mut tasks = self.tasks.lock().unwrap();
+        tasks.retain(|t| {
+            let st = t.status.lock().unwrap();
+            matches!(st.as_str(), "downloading" | "probing" | "paused")
+        });
+    }
+
     pub fn url_for(&self, id: u64) -> Option<String> {
         let tasks = self.tasks.lock().unwrap();
         tasks.iter().find(|t| t.id == id).map(|t| t.url.clone())
