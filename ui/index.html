@@ -508,7 +508,10 @@
             <section class="card">
               <div class="sec-head">
                 <span>LIVE ACTIVE CONNECTIONS (<span id="liveConnCount">0</span>)</span>
-                <span style="font-size:10px;color:var(--muted);">Real-time sockets &amp; tunnels</span>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span style="font-size:10px;color:var(--muted);">Real-time sockets &amp; tunnels</span>
+                  <button class="btn-flat" style="padding:2px 8px;font-size:9px;font-family:var(--mono);" onclick="resetActiveConns()" title="Close active tunnels so apps immediately reconnect across current uplinks">Reset Connections</button>
+                </div>
               </div>
               <div id="liveConnList" class="card-body" style="display:flex;flex-direction:column;gap:5px;">
                 <div style="font-family:var(--mono);font-size:11px;color:var(--muted);">No active connections yet. Start the engine and browse or download to see live routing.</div>
@@ -765,6 +768,12 @@
     async function clearLog() {
       if (invoke) await invoke("clear_events");
       document.getElementById("dEv").innerHTML = `<div class="ev"><span class="ev-t">--:--:--</span><span class="ev-i">Log cleared.</span></div>`;
+    }
+    async function resetActiveConns() {
+      if (!invoke) return;
+      await invoke("reset_connections");
+      showToast("Active connections reset — apps reconnecting across enabled links.", true);
+      poll();
     }
     async function openDlFolder() {
       if (!invoke) return;

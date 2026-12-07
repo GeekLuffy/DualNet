@@ -314,6 +314,7 @@ pub struct ServerCore {
     pub live_conns: Mutex<HashMap<u64, LiveConnEntry>>,
     pub events: Mutex<VecDeque<EngineEvent>>,
     pub udp_rebind: Notify,
+    pub reset_notify: Notify,
     pub shutdown: Notify,
 }
 
@@ -334,6 +335,7 @@ impl ServerCore {
             live_conns: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::with_capacity(MAX_EVENTS)),
             udp_rebind: Notify::new(),
+            reset_notify: Notify::new(),
             shutdown: Notify::new(),
         });
         core.rebuild_rr_pool();
@@ -638,7 +640,10 @@ impl ServerCore {
             Some(())
         };
 
-        let _ = tokio::join!(tx_fut, rx_fut);
+        tokio::select! {
+            _ = self.reset_notify.notified() => {}
+            _ = async { tokio::join!(tx_fut, rx_fut); } => {}
+        }
         self.live_conns.lock().unwrap().remove(&conn_id);
         iface.active_conns.fetch_sub(1, Ordering::Relaxed);
     }
@@ -1279,6 +1284,13 @@ impl ProxyController {
     pub fn clear_events(&self) {
         if let Some(core) = self.core.lock().unwrap().as_ref() {
             core.events.lock().unwrap().clear();
+        }
+    }
+
+    pub fn reset_connections(&self) {
+        if let Some(core) = self.core.lock().unwrap().as_ref() {
+            core.reset_notify.notify_waiters();
+            core.record_event("info", "Reset active connections — apps reconnecting");
         }
     }
 

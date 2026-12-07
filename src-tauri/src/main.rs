@@ -211,6 +211,11 @@ fn clear_events(state: State<AppState>) {
 }
 
 #[tauri::command]
+fn reset_connections(state: State<AppState>) {
+    state.controller.reset_connections();
+}
+
+#[tauri::command]
 async fn test_interface(ip: String) -> ProbeResult {
     test_interface_connectivity(ip).await
 }
@@ -469,6 +474,7 @@ fn main() {
             stop_proxy,
             update_config,
             clear_events,
+            reset_connections,
             test_interface,
             run_speed_test,
             export_csv,
