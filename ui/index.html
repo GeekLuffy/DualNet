@@ -148,6 +148,13 @@
 
     .nic-ctrl { display: flex; align-items: center; justify-content: space-between; gap: 5px; font-family: var(--mono); font-size: 10px; color: var(--muted); }
     .nic-ctrl input[type="range"] { width: 64px; accent-color: var(--emerald); }
+    .nic-ctrl input[type="range"]:disabled { opacity: 0.45; cursor: not-allowed; }
+    .toast {
+      display: none; padding: 7px 14px; font-family: var(--mono); font-size: 11px;
+      background: rgba(239, 68, 68, 0.14); border-bottom: 1px solid rgba(239, 68, 68, 0.35);
+      color: #fca5a5; align-items: center; justify-content: space-between;
+    }
+    .toast.show { display: flex; }
     .cap-in {
       width: 48px; padding: 2px 4px; border-radius: 3px; border: 1px solid var(--line);
       background: var(--surface); color: var(--text); font-family: var(--mono); font-size: 10px;
@@ -206,7 +213,7 @@
     .ev-i { color: var(--emerald); }
     .ev-w { color: var(--amber); }
 
-    .presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
     .p-item { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 7px 9px; }
     .p-top { display: flex; justify-content: space-between; font-weight: 700; font-size: 11px; margin-bottom: 3px; }
     .p-cmd { font-family: var(--mono); font-size: 9px; color: var(--muted); word-break: break-all; user-select: text; }
@@ -230,8 +237,6 @@
         </div>
         <span id="endpointChip" class="endpoint" onclick="copyEndpoint(this)" title="Click to copy">127.0.0.1:<span id="chipPort">1080</span></span>
         <input id="portInput" class="port-in" type="number" value="1080" min="1024" max="65535" onchange="syncPorts()" />
-        <button class="btn-flat" onclick="loadInterfaces()">Refresh</button>
-        <button class="btn-flat" onclick="exportCsv()">Export CSV</button>
         <button id="toggleBtn" class="btn-go" onclick="toggleProxy()">Start Engine</button>
       </div>
 
@@ -242,11 +247,20 @@
       </div>
     </header>
 
+    <div id="toastBar" class="toast">
+      <span id="toastMsg"></span>
+      <button class="btn-flat" style="padding:1px 6px;font-size:10px;" onclick="hideToast()">Dismiss</button>
+    </div>
+
     <div class="grid">
       <aside class="rail">
         <div class="sec-head">
-          <span>NETWORK UPLINKS (<span id="nicCount">0</span>)</span>
-          <button id="autoBtn" class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="toggleAutoWeight()" title="Auto-adjust uplink weights from live throughput">AUTO: OFF</button>
+          <span>UPLINKS (<span id="nicCount">0</span>)</span>
+          <div style="display:flex;gap:5px;">
+            <button class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="pingAll()">PING ALL</button>
+            <button class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="loadInterfaces()">REFRESH</button>
+            <button id="autoBtn" class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="toggleAutoWeight()" title="Auto-adjust uplink weights from live throughput">AUTO: OFF</button>
+          </div>
         </div>
         <div id="nicList" class="rail-scroll"></div>
       </aside>
@@ -306,7 +320,10 @@
               <button id="tEv" class="active" onclick="setTab('ev')">ENGINE LOG</button>
               <button id="tPr" onclick="setTab('pr')">CLIENT PRESETS</button>
             </div>
-            <span>SOCKS5 TCP/UDP + HTTP CONNECT</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span>SOCKS5 + HTTP // :1080</span>
+              <button class="btn-flat" style="padding:2px 7px;font-size:9px;font-family:var(--mono);" onclick="exportCsv()">EXPORT CSV</button>
+            </div>
           </div>
           <div id="dEv" class="drawer-scroll">
             <div class="ev"><span class="ev-t">--:--:--</span><span class="ev-i">Ready. Select physical uplinks and click Start Engine.</span></div>
@@ -472,7 +489,7 @@
           <div class="cap-bar ${live.cap_bytes > 0 ? "show" : ""}" id="cb-${idx}"><div class="cap-fill" id="cf-${idx}"></div></div>
           <div class="nic-ctrl">
             <span>W:<strong id="wv-${idx}" style="color:var(--text)">${st.weight}x</strong></span>
-            <input type="range" min="1" max="5" value="${st.weight}" oninput="setW('${d.name}', ${idx}, this.value)">
+            <input class="w-range" id="wr-${idx}" type="range" min="1" max="5" value="${st.weight}" ${autoWeight ? "disabled" : ""} oninput="setW('${d.name}', ${idx}, this.value)">
             <span>GB:</span>
             <input class="cap-in" type="number" min="0" step="0.5" value="${st.max_gb || 0}" onchange="setC('${d.name}', this.value)">
             <button class="btn-flat" style="padding:2px 7px;font-size:10px;" onclick="probe('${d.ip}', ${idx})">Ping</button>
@@ -499,6 +516,13 @@
       pushUpdate();
     }
 
+    function showToast(msg) {
+      const bar = document.getElementById("toastBar");
+      document.getElementById("toastMsg").textContent = msg;
+      bar.classList.add("show");
+    }
+    function hideToast() { document.getElementById("toastBar").classList.remove("show"); }
+
     function setRouteMode(m) {
       if (running) return;
       routeMode = m;
@@ -517,6 +541,7 @@
       b.textContent = autoWeight ? "AUTO: ON" : "AUTO: OFF";
       b.style.borderColor = autoWeight ? "var(--emerald)" : "var(--line)";
       b.style.color = autoWeight ? "var(--emerald)" : "var(--muted)";
+      document.querySelectorAll(".w-range").forEach(r => { r.disabled = autoWeight; });
     }
 
     function toggleAutoWeight() {
@@ -559,8 +584,15 @@
       }
     }
 
+    function pingAll() {
+      detected.forEach((d, idx) => {
+        if (selectedState[d.name]?.enabled) probe(d.ip, idx);
+      });
+    }
+
     async function toggleProxy() {
       if (!invoke) return;
+      hideToast();
       if (running) {
         await invoke("stop_proxy");
         poll();
@@ -570,7 +602,10 @@
         ip: d.ip, ipv6: d.ipv6 || null, name: d.name, label: d.name, enabled: true,
         weight: selectedState[d.name].weight, max_gb: selectedState[d.name].max_gb || 0,
       }));
-      if (chosen.length === 0) return;
+      if (chosen.length === 0) {
+        showToast("Enable at least one network uplink first.");
+        return;
+      }
 
       const port = parseInt(document.getElementById("portInput").value, 10) || 1080;
       syncPorts();
@@ -585,7 +620,7 @@
         });
         rxHist = {}; txHist = {};
       } catch (err) {
-        alert("Start failed: " + err);
+        showToast("Start failed: " + err);
       }
       poll();
     }
@@ -627,25 +662,27 @@
         ctx.globalAlpha = 1;
 
         if (running && rate > 0.05) {
-          const speed = Math.min(0.05, 0.01 + rate * 0.0005);
-          const t = (animPhase * (1 + idx * 0.15) * (speed * 40)) % 1;
-          const px = (leftX + 54) + (rightX - 54 - (leftX + 54)) * t;
-          const py = t < 0.5 ? h / 2 + (y - h / 2) * (t * 2) : y + (h / 2 - y) * ((t - 0.5) * 2);
-          ctx.fillStyle = color;
-          ctx.beginPath(); ctx.arc(px, py, 3, 0, Math.PI * 2); ctx.fill();
+          const speed = Math.min(0.06, 0.012 + rate * 0.0005);
+          for (let p = 0; p < 3; p++) {
+            const t = ((animPhase * (1 + idx * 0.12) * (speed * 38)) + p / 3) % 1;
+            const px = (leftX + 54) + (rightX - 54 - (leftX + 54)) * t;
+            const py = t < 0.5 ? h / 2 + (y - h / 2) * (t * 2) : y + (h / 2 - y) * ((t - 0.5) * 2);
+            ctx.fillStyle = color;
+            ctx.beginPath(); ctx.arc(px, py, 2.5, 0, Math.PI * 2); ctx.fill();
+          }
         }
 
         // Middle uplink node
         ctx.fillStyle = "#0b0c10";
         ctx.strokeStyle = color;
         ctx.lineWidth = 1;
-        ctx.fillRect(midX - 66, y - 11, 132, 22);
-        ctx.strokeRect(midX - 66, y - 11, 132, 22);
+        ctx.fillRect(midX - 78, y - 11, 156, 22);
+        ctx.strokeRect(midX - 78, y - 11, 156, 22);
         ctx.fillStyle = "#f3f4f6";
         ctx.font = "10px monospace";
         ctx.textAlign = "center";
-        const pct = totalRate > 0.05 ? ` ${((rate / totalRate) * 100).toFixed(0)}%` : "";
-        ctx.fillText(`${n.label.slice(0, 11)}${pct}`, midX, y + 3);
+        const pct = totalRate > 0.05 ? `${((rate / totalRate) * 100).toFixed(0)}%` : "0%";
+        ctx.fillText(`${n.label.slice(0, 10)} ${pct} (${rate.toFixed(1)}M)`, midX, y + 3);
       });
 
       // Left & Right endpoint boxes
@@ -681,9 +718,9 @@
       ctx.clearRect(0, 0, w, h);
 
       const store = mode === "tx" ? txHist : rxHist;
-      let maxV = 10;
+      let maxV = 2;
       for (const i of ifaces) for (const v of (store[i.name] || [])) if (v > maxV) maxV = v;
-      maxV = Math.ceil(maxV * 1.15);
+      maxV = Math.max(2, Math.ceil(maxV * 1.15));
 
       const pL = 42, pR = 10, pT = 12, pB = 18;
       const pW = w - pL - pR, pH = h - pT - pB;
@@ -798,7 +835,9 @@
           if (rxEl) rxEl.textContent = live.rx_mbps.toFixed(1) + " M";
           if (txEl) txEl.textContent = live.tx_mbps.toFixed(1) + " M";
           const used = live.rx_bytes + live.tx_bytes;
-          if (cdEl) cdEl.textContent = live.cap_bytes > 0 ? `${live.active_conns} / ${fmtBytes(used)}` : `${live.active_conns} / ${fmtBytes(live.rx_bytes)}`;
+          if (cdEl) cdEl.textContent = live.cap_bytes > 0
+            ? `${fmtBytes(used)} / ${fmtBytes(live.cap_bytes)}`
+            : `${live.active_conns} / ${fmtBytes(live.rx_bytes)}`;
           if (ipEl) ipEl.textContent = live.ip;
           if (bEl) { const b = nicBadge(live, stI); bEl.textContent = b.t; bEl.style.background = b.bg; bEl.style.color = b.fg; }
           if (cb && cf) {
@@ -811,7 +850,9 @@
           }
           if (autoWeight && live.weight) {
             const wv = document.getElementById("wv-" + idx);
+            const wr = document.getElementById("wr-" + idx);
             if (wv) wv.textContent = live.weight + "x";
+            if (wr) wr.value = live.weight;
           }
         });
 
