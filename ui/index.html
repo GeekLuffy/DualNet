@@ -223,6 +223,11 @@
 
       <div class="bar-center">
         <div class="state-tag"><span id="led" class="led"></span><span id="stateText">STANDBY</span></div>
+        <div class="seg" title="Routing mode: Proxy only, Windows System Proxy, or System-Wide Wintun TUN (requires Admin)">
+          <button id="mProxy" class="active" onclick="setRouteMode('proxy')">PROXY</button>
+          <button id="mSys" onclick="setRouteMode('sys')">SYS PROXY</button>
+          <button id="mTun" onclick="setRouteMode('tun')">TUN</button>
+        </div>
         <span id="endpointChip" class="endpoint" onclick="copyEndpoint(this)" title="Click to copy">127.0.0.1:<span id="chipPort">1080</span></span>
         <input id="portInput" class="port-in" type="number" value="1080" min="1024" max="65535" onchange="syncPorts()" />
         <button class="btn-flat" onclick="loadInterfaces()">Refresh</button>
@@ -328,6 +333,7 @@
     let selectedState = {};
     let running = false;
     let autoWeight = false;
+    let routeMode = "proxy"; // "proxy" | "sys" | "tun"
     let mode = "rx";
     let rxHist = {}, txHist = {};
     let lastIfaces = [];
@@ -400,6 +406,8 @@
           const cfg = await invoke("get_config");
           if (cfg.port) { document.getElementById("portInput").value = cfg.port; syncPorts(); }
           autoWeight = !!cfg.auto_weight;
+          routeMode = cfg.tun_mode ? "tun" : (cfg.sys_proxy ? "sys" : "proxy");
+          renderRouteMode();
           renderAutoBtn();
           if (cfg.interfaces) {
             for (const [k, s] of Object.entries(cfg.interfaces)) {
@@ -491,6 +499,18 @@
       pushUpdate();
     }
 
+    function setRouteMode(m) {
+      if (running) return;
+      routeMode = m;
+      renderRouteMode();
+    }
+
+    function renderRouteMode() {
+      document.getElementById("mProxy")?.classList.toggle("active", routeMode === "proxy");
+      document.getElementById("mSys")?.classList.toggle("active", routeMode === "sys");
+      document.getElementById("mTun")?.classList.toggle("active", routeMode === "tun");
+    }
+
     function renderAutoBtn() {
       const b = document.getElementById("autoBtn");
       if (!b) return;
@@ -555,7 +575,14 @@
       const port = parseInt(document.getElementById("portInput").value, 10) || 1080;
       syncPorts();
       try {
-        await invoke("start_proxy", { interfaces: chosen, port, autoWeight, configState: selectedState });
+        await invoke("start_proxy", {
+          interfaces: chosen,
+          port,
+          autoWeight,
+          tunMode: routeMode === "tun",
+          sysProxy: routeMode === "sys",
+          configState: selectedState,
+        });
         rxHist = {}; txHist = {};
       } catch (err) {
         alert("Start failed: " + err);
@@ -726,7 +753,8 @@
         const stTxt = document.getElementById("stateText");
         const btn = document.getElementById("toggleBtn");
         if (st.running) {
-          led.classList.add("on"); stTxt.textContent = `ACTIVE :${st.port}`;
+          led.classList.add("on");
+          stTxt.textContent = st.tun_mode ? "TUN ACTIVE" : (st.sys_proxy ? `SYS :${st.port}` : `ACTIVE :${st.port}`);
           btn.textContent = "Stop Engine"; btn.className = "btn-halt";
         } else {
           led.classList.remove("on"); stTxt.textContent = "STANDBY";
