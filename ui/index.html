@@ -299,6 +299,17 @@
       padding: 2px 7px; border-radius: 3px; background: var(--surface); border: 1px solid var(--line);
       font-size: 10px; color: var(--muted);
     }
+    .guide-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 12px; border-radius: 4px; background: var(--surface);
+      border: 1px solid var(--line); border-left: 3px solid var(--emerald);
+      font-size: 12px; color: var(--text); flex-shrink: 0; box-shadow: var(--card-shadow);
+    }
+    .hint-bar {
+      display: none; padding: 7px 12px; border-radius: 4px;
+      background: rgba(245, 158, 11, 0.10); border: 1px solid rgba(245, 158, 11, 0.30);
+      font-size: 12px; color: var(--amber); flex-shrink: 0;
+    }
   </style>
 </head>
 <body>
@@ -369,6 +380,11 @@
           </aside>
 
           <main class="stage">
+            <div id="guideBanner" class="guide-bar">
+              <span><strong>Quick Start:</strong> ① Connect Wi-Fi + Phone USB/5G &amp; switch both <strong>ON</strong> → ② Pick <strong>ALL APPS (TUN)</strong> or <strong>SYSTEM</strong> → ③ Click <strong>Start Engine</strong>.</span>
+              <button class="btn-flat" style="padding:2px 8px;font-size:10px;flex-shrink:0;" onclick="dismissGuide()">Got it</button>
+            </div>
+            <div id="singleLinkHint" class="hint-bar">Only <strong>1 connection</strong> is enabled — switch on a 2nd connection (like Phone USB Tethering or Hotspot) to combine speeds.</div>
             <section class="kpis">
               <div class="kpi">
                 <div class="kpi-k">Downlink</div>
@@ -949,6 +965,19 @@
         `;
         list.appendChild(el);
       });
+      const enabledCount = detected.filter(d => selectedState[d.name]?.enabled).length;
+      const hint = document.getElementById("singleLinkHint");
+      if (hint) hint.style.display = enabledCount === 1 ? "block" : "none";
+    }
+
+    function dismissGuide() {
+      const g = document.getElementById("guideBanner");
+      if (g) g.style.display = "none";
+      try { localStorage.setItem("dualnet.hideGuide", "1"); } catch {}
+    }
+    if (localStorage.getItem("dualnet.hideGuide") === "1") {
+      const g = document.getElementById("guideBanner");
+      if (g) g.style.display = "none";
     }
 
     function toggleNic(name, checked) {
