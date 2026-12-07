@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -214,6 +215,7 @@ def main():
     parser.add_argument("--port", type=int, default=1080, help="Proxy listen port in headless mode (default: 1080)")
     parser.add_argument("--headless", action="store_true", help="Run proxy without web dashboard UI")
     parser.add_argument("--ips", nargs="+", help="Explicit local interface IPs to bind in headless mode")
+    parser.add_argument("--tray", action="store_true", help="Run with Windows system tray icon")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
     args = parser.parse_args()
 
@@ -228,6 +230,19 @@ def main():
 
     if not args.no_browser:
         webbrowser.open(url)
+
+    use_tray = (args.tray or getattr(sys, "frozen", False)) and sys.platform == "win32"
+    if use_tray:
+        from tray import run_tray
+
+        srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            run_tray(url, on_exit=server.shutdown)
+        finally:
+            controller.stop()
+            server.server_close()
+        return
 
     try:
         server.serve_forever()
