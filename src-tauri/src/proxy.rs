@@ -35,6 +35,48 @@ pub struct EngineEvent {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RoutingRule {
+    pub pattern: String,
+    pub action: String, // "pin" | "primary" | "block"
+    #[serde(default)]
+    pub target_iface: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ActiveConnSnapshot {
+    pub id: u64,
+    pub host: String,
+    pub iface: String,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub age_sec: u64,
+}
+
+pub fn matches_rule_pattern(pattern: &str, host: &str) -> bool {
+    let p = pattern.trim().to_ascii_lowercase();
+    let h = host.trim().to_ascii_lowercase();
+    if p.is_empty() || h.is_empty() {
+        return false;
+    }
+    if let Some(suf) = p.strip_prefix("*.") {
+        return h == suf || h.ends_with(&format!(".{suf}"));
+    }
+    if let Some(pref) = p.strip_suffix(".*") {
+        return h.starts_with(&format!("{pref}."));
+    }
+    if p.starts_with('*') && p.ends_with('*') && p.len() >= 2 {
+        return h.contains(&p[1..p.len() - 1]);
+    }
+    if let Some(suf) = p.strip_prefix('*') {
+        return h.ends_with(suf);
+    }
+    if let Some(pref) = p.strip_suffix('*') {
+        return h.starts_with(pref);
+    }
+    h == p
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct InterfaceSnapshot {
     pub ip: String,
@@ -74,6 +116,7 @@ pub struct ProxyStatus {
     pub total_active_conns: u64,
     pub interfaces: Vec<InterfaceSnapshot>,
     pub events: Vec<EngineEvent>,
+    pub active_conns: Vec<ActiveConnSnapshot>,
     pub error: Option<String>,
 }
 
@@ -252,12 +295,23 @@ fn format_hms() -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
+pub struct LiveConnEntry {
+    pub host: String,
+    pub iface: String,
+    pub rx_bytes: Arc<AtomicU64>,
+    pub tx_bytes: Arc<AtomicU64>,
+    pub started_at: Instant,
+}
+
 pub struct ServerCore {
     pub interfaces: Mutex<Vec<Arc<InterfaceState>>>,
     rr_pool: Mutex<Vec<usize>>,
     rr_cursor: AtomicUsize,
     pub auto_weight: AtomicBool,
     pub strategy: Mutex<String>,
+    pub rules: Mutex<Vec<RoutingRule>>,
+    next_conn_id: AtomicU64,
+    pub live_conns: Mutex<HashMap<u64, LiveConnEntry>>,
     pub events: Mutex<VecDeque<EngineEvent>>,
     pub udp_rebind: Notify,
     pub shutdown: Notify,
@@ -275,6 +329,9 @@ impl ServerCore {
             rr_cursor: AtomicUsize::new(0),
             auto_weight: AtomicBool::new(auto_weight),
             strategy: Mutex::new("combine".into()),
+            rules: Mutex::new(Vec::new()),
+            next_conn_id: AtomicU64::new(1),
+            live_conns: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::with_capacity(MAX_EVENTS)),
             udp_rebind: Notify::new(),
             shutdown: Notify::new(),
@@ -465,7 +522,35 @@ impl ServerCore {
         host_key: Option<&str>,
     ) -> Option<(TcpStream, Arc<InterfaceState>)> {
         let key = host_key.map(str::to_string).or_else(|| targets.first().map(|t| t.ip().to_string()));
-        for iface in self.next_interface_order_for(key.as_deref()) {
+        let matched_rule = key.as_deref().and_then(|k| {
+            self.rules
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|r| matches_rule_pattern(&r.pattern, k))
+                .cloned()
+        });
+
+        let mut order = self.next_interface_order_for(key.as_deref());
+        if let Some(rule) = matched_rule {
+            match rule.action.as_str() {
+                "block" => return None,
+                "pin" => {
+                    if let Some(tgt) = rule.target_iface.as_deref() {
+                        if let Some(pos) = order.iter().position(|i| i.name == tgt || i.label == tgt) {
+                            let pinned = order.remove(pos);
+                            order.insert(0, pinned);
+                        }
+                    }
+                }
+                "primary" => {
+                    order.sort_by_key(|i| std::cmp::Reverse(i.weight.load(Ordering::Relaxed)));
+                }
+                _ => {}
+            }
+        }
+
+        for iface in order {
             let Some((local_ip, remote)) = targets
                 .iter()
                 .find_map(|&t| iface.bind_addr_for(t).map(|lip| (lip, t)))
@@ -498,11 +583,33 @@ impl ServerCore {
         None
     }
 
-    pub(crate) async fn pipe_bidirectional<C, R>(&self, mut client: C, mut remote: R, iface: Arc<InterfaceState>)
+    pub(crate) async fn pipe_bidirectional<C, R>(&self, client: C, remote: R, iface: Arc<InterfaceState>)
     where
         C: AsyncReadExt + AsyncWriteExt + Unpin,
         R: AsyncReadExt + AsyncWriteExt + Unpin,
     {
+        self.pipe_bidirectional_for(client, remote, iface, "tunnel").await;
+    }
+
+    pub(crate) async fn pipe_bidirectional_for<C, R>(&self, mut client: C, mut remote: R, iface: Arc<InterfaceState>, host: &str)
+    where
+        C: AsyncReadExt + AsyncWriteExt + Unpin,
+        R: AsyncReadExt + AsyncWriteExt + Unpin,
+    {
+        let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
+        let conn_rx = Arc::new(AtomicU64::new(0));
+        let conn_tx = Arc::new(AtomicU64::new(0));
+        self.live_conns.lock().unwrap().insert(
+            conn_id,
+            LiveConnEntry {
+                host: host.to_string(),
+                iface: iface.label.clone(),
+                rx_bytes: conn_rx.clone(),
+                tx_bytes: conn_tx.clone(),
+                started_at: Instant::now(),
+            },
+        );
+
         let (mut cr, mut cw) = tokio::io::split(&mut client);
         let (mut rr, mut rw) = tokio::io::split(&mut remote);
 
@@ -515,6 +622,7 @@ impl ServerCore {
                     break;
                 }
                 iface.tx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                conn_tx.fetch_add(n as u64, Ordering::Relaxed);
                 if iface.cap_reached() && !iface.cap_logged.swap(true, Ordering::Relaxed) {
                     core_ref.record_event("warn", format!("{} reached data cap", iface.label));
                 }
@@ -532,6 +640,7 @@ impl ServerCore {
                     break;
                 }
                 iface.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                conn_rx.fetch_add(n as u64, Ordering::Relaxed);
                 if iface.cap_reached() && !iface.cap_logged.swap(true, Ordering::Relaxed) {
                     core_ref.record_event("warn", format!("{} reached data cap", iface.label));
                 }
@@ -542,6 +651,7 @@ impl ServerCore {
         };
 
         let _ = tokio::join!(tx_fut, rx_fut);
+        self.live_conns.lock().unwrap().remove(&conn_id);
         iface.active_conns.fetch_sub(1, Ordering::Relaxed);
     }
 }
@@ -667,7 +777,7 @@ async fn handle_socks5(mut client: TcpStream, core: Arc<ServerCore>) {
         iface.active_conns.fetch_sub(1, Ordering::Relaxed);
         return;
     }
-    core.pipe_bidirectional(client, remote, iface).await;
+    core.pipe_bidirectional_for(client, remote, iface, &format!("{target_host}:{target_port}")).await;
 }
 
 async fn rebind_udp_sockets(
@@ -919,7 +1029,7 @@ async fn handle_http(first_byte: u8, client: TcpStream, core: Arc<ServerCore>) {
             iface.active_conns.fetch_sub(1, Ordering::Relaxed);
             return;
         }
-        core.pipe_bidirectional(client, remote, iface).await;
+        core.pipe_bidirectional_for(client, remote, iface, &format!("{host}:{port}")).await;
     } else {
         let (host, port, path_q) = if let Some(rest) = target.strip_prefix("http://") {
             let (auth, pq) = match rest.find('/') {
@@ -951,7 +1061,7 @@ async fn handle_http(first_byte: u8, client: TcpStream, core: Arc<ServerCore>) {
             return;
         }
         iface.tx_bytes.fetch_add(req_out.len() as u64, Ordering::Relaxed);
-        core.pipe_bidirectional(client, remote, iface).await;
+        core.pipe_bidirectional_for(client, remote, iface, &format!("{host}:{port}")).await;
     }
 }
 
@@ -961,6 +1071,7 @@ pub struct ProxyController {
     tun_mode: AtomicBool,
     running: AtomicBool,
     strategy: Mutex<String>,
+    rules: Mutex<Vec<RoutingRule>>,
     port: Mutex<u16>,
     started_at: Mutex<Option<Instant>>,
     last_sample: Mutex<Instant>,
@@ -976,6 +1087,7 @@ impl ProxyController {
             tun_mode: AtomicBool::new(false),
             running: AtomicBool::new(false),
             strategy: Mutex::new("combine".into()),
+            rules: Mutex::new(Vec::new()),
             port: Mutex::new(1080),
             started_at: Mutex::new(None),
             last_sample: Mutex::new(Instant::now()),
@@ -1005,6 +1117,7 @@ impl ProxyController {
 
         let core = ServerCore::new(&configs, auto_weight);
         *core.strategy.lock().unwrap() = self.strategy.lock().unwrap().clone();
+        *core.rules.lock().unwrap() = self.rules.lock().unwrap().clone();
         if tun_mode {
             match start_tun(core.clone()) {
                 Ok(handle) => {
@@ -1168,6 +1281,13 @@ impl ProxyController {
         }
     }
 
+    pub fn set_rules(&self, rules: Vec<RoutingRule>) {
+        *self.rules.lock().unwrap() = rules.clone();
+        if let Some(core) = self.core.lock().unwrap().as_ref() {
+            *core.rules.lock().unwrap() = rules;
+        }
+    }
+
     pub fn clear_events(&self) {
         if let Some(core) = self.core.lock().unwrap().as_ref() {
             core.events.lock().unwrap().clear();
@@ -1215,6 +1335,7 @@ impl ProxyController {
                 total_active_conns: 0,
                 interfaces: Vec::new(),
                 events: Vec::new(),
+                active_conns: Vec::new(),
                 error: err,
             };
         }
@@ -1236,6 +1357,7 @@ impl ProxyController {
                 total_active_conns: 0,
                 interfaces: Vec::new(),
                 events: Vec::new(),
+                active_conns: Vec::new(),
                 error: err,
             };
         };
@@ -1354,6 +1476,23 @@ impl ProxyController {
         }
 
         let events_vec: Vec<EngineEvent> = core.events.lock().unwrap().iter().cloned().collect();
+        let mut active_conns_vec: Vec<ActiveConnSnapshot> = core
+            .live_conns
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, c)| ActiveConnSnapshot {
+                id: *id,
+                host: c.host.clone(),
+                iface: c.iface.clone(),
+                rx_bytes: c.rx_bytes.load(Ordering::Relaxed),
+                tx_bytes: c.tx_bytes.load(Ordering::Relaxed),
+                age_sec: c.started_at.elapsed().as_secs(),
+            })
+            .collect();
+        active_conns_vec.sort_by(|a, b| b.id.cmp(&a.id));
+        active_conns_vec.truncate(50);
+
         let strategy_s = core.strategy.lock().unwrap().clone();
         ProxyStatus {
             running: true,
@@ -1370,6 +1509,7 @@ impl ProxyController {
             total_active_conns,
             interfaces: list,
             events: events_vec,
+            active_conns: active_conns_vec,
             error: err,
         }
     }
@@ -1700,5 +1840,14 @@ mod tests {
         for _ in 0..5 {
             assert_eq!(core.next_interface_order_for(Some("bank.example.com"))[0].label, first);
         }
+    }
+
+    #[test]
+    fn rules_pattern_matching_works() {
+        assert!(matches_rule_pattern("*.bank.com", "login.bank.com"));
+        assert!(matches_rule_pattern("*.bank.com", "bank.com"));
+        assert!(!matches_rule_pattern("*.bank.com", "notbank.com"));
+        assert!(matches_rule_pattern("192.168.*", "192.168.1.50"));
+        assert!(matches_rule_pattern("zoom.us", "ZOOM.US"));
     }
 }
