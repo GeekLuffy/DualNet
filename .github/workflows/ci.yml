@@ -7,19 +7,30 @@ on:
     branches: [main]
 
 jobs:
-  test:
+  rust-test:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ["3.11", "3.12"]
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux Tauri system deps
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Run Rust unit & integration tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
 
+  python-legacy-test:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
-      - name: Compile check
-        run: python -m py_compile app.py net_utils.py proxy_engine.py
-      - name: Run unit tests
-        run: python -m unittest discover -s tests -v
+          python-version: "3.12"
+      - name: Compile & test legacy Python implementation
+        run: |
+          python -m py_compile legacy-python/app.py legacy-python/net_utils.py legacy-python/proxy_engine.py legacy-python/tray.py
+          python -m unittest discover -s legacy-python/tests -v

@@ -3,32 +3,29 @@
 [![CI](https://github.com/GeekLuffy/DualNet/actions/workflows/ci.yml/badge.svg)](https://github.com/GeekLuffy/DualNet/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A zero-dependency, local **SOCKS5 (TCP + UDP) & HTTP/HTTPS** load-balancing proxy and web dashboard. Combines multiple internet connections (such as home Wi-Fi/Ethernet and USB-tethered 4G/5G mobile data) for multi-connection downloads and torrents without a paid VPN or remote VPS.
+A lightweight, native **Tauri + Rust** desktop application that combines multiple internet connections (such as home Wi-Fi or Ethernet alongside USB-tethered 4G/5G mobile data) through a local **SOCKS5 (TCP + UDP) & HTTP/HTTPS** load-balancing proxy—with no paid VPN subscription or remote VPS required.
 
 ## Features
 
-- **SOCKS5 + HTTP/HTTPS on One Port:** Supports SOCKS5 `TCP CONNECT`, SOCKS5 `UDP ASSOCIATE` (DHT, `udp://` trackers, uTP), HTTP `CONNECT` tunnels, and plain HTTP forwarding on `127.0.0.1:1080`.
-- **Cross-Platform Adapter Detection:** Auto-detects active IPv4 adapters on **Windows** (with a zero-subprocess `iphlpapi` IPv4 change cache), **Linux** (`ip -j -4 addr show`), and **macOS** (`ifconfig`), flagging virtual/VPN adapters automatically.
-- **USB Hot-Plug Recovery:** Automatically detects when a USB-tethered phone disconnects/reconnects with a new IP and re-binds TCP/UDP sockets.
-- **Per-Adapter Data Caps & Live Weights (`1x–5x`):** Set a GB cap per adapter (auto-disables the link when reached) and adjust weights live without restarting the proxy.
-- **Health-Aware Failover & Low-RAM Tuning:** Sets `TCP_NODELAY`, uses 256 KB pipe buffers with a 120s idle reaper, and applies exponential cooldown on failing interfaces.
-- **Headless CLI & Saved Settings:** Run with `--headless` on servers/terminals, or use the web dashboard with `config.json` persistence.
-- **Zero Runtime Dependencies:** Built purely on Python 3.11+ standard library (`asyncio`, `http.server`, `socket`).
+- **Native Rust + Tokio Core:** Built with `tokio` async sockets (`TCP_NODELAY`, `SO_KEEPALIVE`, 256 KB pipe buffers, 120s idle reaper) and native OS interface discovery (`network-interface`), eliminating background shell polling.
+- **SOCKS5 & HTTP/HTTPS on One Port:** Supports SOCKS5 `TCP CONNECT`, SOCKS5 `UDP ASSOCIATE` (DHT, `udp://` trackers, uTP), HTTP `CONNECT` tunnels, and plain HTTP forwarding on `127.0.0.1:1080`.
+- **Live Routing Pipeline & Telemetry:** Frameless OLED desktop cockpit featuring an animated multi-WAN routing pipeline, HiDPI Rx/Tx throughput charts with crosshair inspection, 3-sample TCP RTT + jitter probing, and one-click CSV telemetry export.
+- **Per-Adapter Data Caps & Failure Cooldown:** Set a GB cap per uplink (auto-disables the interface when reached), toggle adapters or adjust weights (`1x–5x`) live without restarting, and automatically back off flaky links.
+- **System Tray & Config Persistence:** Minimizes to the system tray on close and saves port, adapter selection, weights, and caps automatically.
 
 ## Quick Start
 
-1. Connect your network interfaces (e.g., Wi-Fi/Ethernet + Phone USB Tethering). Disconnect any conflicting VPN clients.
-2. Run `Start_DualNet.bat` (Windows) or `python app.py` (or `python app.py --headless` for CLI-only mode).
-3. Your browser opens `http://127.0.0.1:8787`.
-4. Enable the adapters you want to combine, adjust weights/data caps if needed, and click **Start Proxy**.
-5. Point your app to `127.0.0.1:1080` (SOCKS5 or HTTP).
+1. Download the latest `DualNet.exe` from [GitHub Releases](https://github.com/GeekLuffy/DualNet/releases), or build from source (see below).
+2. Connect two independent internet uplinks (for example, home Wi-Fi/Ethernet and a phone via USB tethering). Disconnect any conflicting VPN clients.
+3. Enable the physical uplinks you want to combine, optionally set weights or GB data caps, and click **Start Engine**.
+4. Configure your download client or browser to use `127.0.0.1:1080`.
 
-## App Presets
+## Client Presets
 
-- **qBittorrent:** *Options → Connection → Proxy Server* → Type: `SOCKS5`, Host: `127.0.0.1`, Port: `1080`, check *Use proxy for peer connections* (and set *Peer connection protocol* to `TCP` if needed).
+- **qBittorrent:** *Options → Connection → Proxy Server* → Type: `SOCKS5`, Host: `127.0.0.1`, Port: `1080`, check *Use proxy for peer connections* (set *Peer connection protocol* to `TCP` if your ISP throttles uTP).
 - **Free Download Manager (FDM):** *Preferences → Proxy* → Type: `SOCKS5`, Host: `127.0.0.1`, Port: `1080`.
-- **FoxyProxy (Browser Extension):** *Add Proxy* → Type: `SOCKS5` (or `HTTP`), Hostname: `127.0.0.1`, Port: `1080`.
-- **aria2c (multi-connection HTTP/torrent):**
+- **FoxyProxy:** *Add Proxy* → Type: `SOCKS5` (or `HTTP`), Hostname: `127.0.0.1`, Port: `1080`.
+- **aria2c:**
   ```bash
   aria2c -x 16 -s 16 --all-proxy=http://127.0.0.1:1080 "https://example.com/file.iso"
   ```
@@ -42,26 +39,26 @@ A zero-dependency, local **SOCKS5 (TCP + UDP) & HTTP/HTTPS** load-balancing prox
   curl -x http://127.0.0.1:1080 https://example.com
   ```
 
-## Development & Packaging
+## Building from Source
 
-Run the test suite:
+Prerequisites: [Rust](https://www.rust-lang.org/tools/install) (MSVC toolchain on Windows; WebKit2GTK on Linux) and WebView2 (pre-installed on Windows 11).
+
 ```bash
-python -m unittest discover -s tests -v
+# Run tests
+cargo test --manifest-path src-tauri/Cargo.toml
+
+# Build release binary
+cargo build --release --manifest-path src-tauri/Cargo.toml
 ```
 
-Build a standalone Windows executable (requires `pip install pyinstaller`):
-```bat
-build_exe.bat
-```
+The compiled executable is output to `src-tauri/target/release/dualnet.exe`.
 
-## Project Structure
+## Repository Layout
 
-- `app.py` — Web dashboard server, `config.json` persistence, and REST API (`127.0.0.1:8787`)
-- `proxy_engine.py` — `asyncio` SOCKS5 (TCP + UDP) & HTTP/HTTPS load-balancing engine
-- `net_utils.py` — Cross-platform network interface discovery and per-link latency/public-IP tester
-- `static/index.html` — Dark-mode dashboard frontend
-- `tests/` — `unittest` integration and unit tests
-- `Start_DualNet.bat` / `build_exe.bat` — Windows launcher and PyInstaller build script
+- `src-tauri/` — Rust + Tokio multi-WAN proxy engine, native interface prober, system tray, and Tauri v2 desktop host
+- `ui/` — Frameless OLED telemetry frontend
+- `legacy-python/` — Original zero-dependency Python CLI/Web implementation (for headless Linux servers or environments without Rust)
+- `.github/workflows/` — Cross-platform CI for Rust and legacy Python tests
 
 ## License
 
