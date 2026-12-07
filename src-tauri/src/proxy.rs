@@ -44,6 +44,7 @@ pub struct InterfaceSnapshot {
     pub enabled: bool,
     pub online: bool,
     pub failover: bool,
+    pub latency_ms: Option<u64>,
     pub weight: u32,
     pub cap_bytes: u64,
     pub cap_reached: bool,
@@ -63,6 +64,7 @@ pub struct ProxyStatus {
     pub host: String,
     pub port: u16,
     pub auto_weight: bool,
+    pub strategy: String,
     pub tun_mode: bool,
     pub sys_proxy: bool,
     pub uptime_sec: u64,
@@ -110,6 +112,7 @@ pub struct InterfaceState {
     pub failures: AtomicU64,
     pub consecutive_failures: AtomicU32,
     pub cooldown_until_ms: AtomicU64,
+    pub latency_ms: AtomicU64,
     cap_logged: AtomicBool,
 }
 
@@ -152,6 +155,7 @@ impl InterfaceState {
             failures: AtomicU64::new(0),
             consecutive_failures: AtomicU32::new(0),
             cooldown_until_ms: AtomicU64::new(0),
+            latency_ms: AtomicU64::new(u64::MAX),
             cap_logged: AtomicBool::new(false),
         }
     }
@@ -206,24 +210,34 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-async fn probe_uplink_health(ip_str: &str) -> bool {
+async fn probe_uplink_health(ip_str: &str) -> Option<u64> {
     let Ok(ip) = ip_str.parse::<IpAddr>() else {
-        return false;
+        return None;
     };
     if !ip.is_ipv4() {
-        return true;
+        return Some(1);
     }
     for target in ["1.1.1.1:443", "8.8.8.8:443"] {
         if let Ok(addr) = target.parse::<SocketAddr>() {
+            let t0 = Instant::now();
             if crate::net::connect_bound_tokio(ip, addr, Duration::from_millis(1500))
                 .await
                 .is_ok()
             {
-                return true;
+                return Some(t0.elapsed().as_millis().max(1) as u64);
             }
         }
     }
-    false
+    None
+}
+
+fn fnv1a_hash(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
 }
 
 fn format_hms() -> String {
@@ -243,6 +257,7 @@ pub struct ServerCore {
     rr_pool: Mutex<Vec<usize>>,
     rr_cursor: AtomicUsize,
     pub auto_weight: AtomicBool,
+    pub strategy: Mutex<String>,
     pub events: Mutex<VecDeque<EngineEvent>>,
     pub udp_rebind: Notify,
     pub shutdown: Notify,
@@ -259,6 +274,7 @@ impl ServerCore {
             rr_pool: Mutex::new(Vec::new()),
             rr_cursor: AtomicUsize::new(0),
             auto_weight: AtomicBool::new(auto_weight),
+            strategy: Mutex::new("combine".into()),
             events: Mutex::new(VecDeque::with_capacity(MAX_EVENTS)),
             udp_rebind: Notify::new(),
             shutdown: Notify::new(),
@@ -371,6 +387,10 @@ impl ServerCore {
     }
 
     pub fn next_interface_order(&self) -> Vec<Arc<InterfaceState>> {
+        self.next_interface_order_for(None)
+    }
+
+    pub fn next_interface_order_for(&self, host_key: Option<&str>) -> Vec<Arc<InterfaceState>> {
         let ifaces = self.interfaces.lock().unwrap();
         let available: Vec<Arc<InterfaceState>> =
             ifaces.iter().filter(|i| i.is_available()).cloned().collect();
@@ -385,20 +405,43 @@ impl ServerCore {
             .collect();
         let candidates = if healthy.is_empty() { &available } else { &healthy };
 
-        let pool = self.rr_pool.lock().unwrap();
-        if pool.is_empty() {
-            return available;
-        }
-        let cursor = self.rr_cursor.fetch_add(1, Ordering::Relaxed);
-        let start_idx = pool[cursor % pool.len()];
-        let primary = ifaces.get(start_idx).cloned();
-
+        let strat = self.strategy.lock().unwrap().clone();
         let mut ordered = Vec::with_capacity(available.len());
-        if let Some(p) = primary {
-            if candidates.iter().any(|c| Arc::ptr_eq(c, &p)) {
-                ordered.push(p);
+
+        match strat.as_str() {
+            "sticky" => {
+                if let Some(key) = host_key.filter(|k| !k.is_empty()) {
+                    let idx = (fnv1a_hash(key) as usize) % candidates.len();
+                    ordered.push(candidates[idx].clone());
+                }
+            }
+            "lowest_ping" => {
+                let mut sorted = candidates.to_vec();
+                sorted.sort_by_key(|i| (
+                    i.latency_ms.load(Ordering::Relaxed),
+                    std::cmp::Reverse(i.weight.load(Ordering::Relaxed)),
+                ));
+                ordered.extend(sorted);
+            }
+            "backup" => {
+                let mut sorted = candidates.to_vec();
+                sorted.sort_by_key(|i| std::cmp::Reverse(i.weight.load(Ordering::Relaxed)));
+                ordered.extend(sorted);
+            }
+            _ => {
+                let pool = self.rr_pool.lock().unwrap();
+                if !pool.is_empty() {
+                    let cursor = self.rr_cursor.fetch_add(1, Ordering::Relaxed);
+                    let start_idx = pool[cursor % pool.len()];
+                    if let Some(p) = ifaces.get(start_idx) {
+                        if candidates.iter().any(|c| Arc::ptr_eq(c, p)) {
+                            ordered.push(p.clone());
+                        }
+                    }
+                }
             }
         }
+
         for c in candidates {
             if !ordered.iter().any(|o| Arc::ptr_eq(o, c)) {
                 ordered.push(c.clone());
@@ -413,7 +456,16 @@ impl ServerCore {
     }
 
     pub(crate) async fn open_balanced_connection(&self, targets: &[SocketAddr]) -> Option<(TcpStream, Arc<InterfaceState>)> {
-        for iface in self.next_interface_order() {
+        self.open_balanced_connection_for(targets, None).await
+    }
+
+    pub(crate) async fn open_balanced_connection_for(
+        &self,
+        targets: &[SocketAddr],
+        host_key: Option<&str>,
+    ) -> Option<(TcpStream, Arc<InterfaceState>)> {
+        let key = host_key.map(str::to_string).or_else(|| targets.first().map(|t| t.ip().to_string()));
+        for iface in self.next_interface_order_for(key.as_deref()) {
             let Some((local_ip, remote)) = targets
                 .iter()
                 .find_map(|&t| iface.bind_addr_for(t).map(|lip| (lip, t)))
@@ -602,7 +654,7 @@ async fn handle_socks5(mut client: TcpStream, core: Arc<ServerCore>) {
         return;
     }
 
-    let Some((remote, iface)) = core.open_balanced_connection(&targets).await else {
+    let Some((remote, iface)) = core.open_balanced_connection_for(&targets, Some(&target_host)).await else {
         let _ = client.write_all(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00").await;
         return;
     };
@@ -859,7 +911,7 @@ async fn handle_http(first_byte: u8, client: TcpStream, core: Arc<ServerCore>) {
             let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
             return;
         }
-        let Some((remote, iface)) = core.open_balanced_connection(&targets).await else {
+        let Some((remote, iface)) = core.open_balanced_connection_for(&targets, Some(&host)).await else {
             let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
             return;
         };
@@ -889,7 +941,7 @@ async fn handle_http(first_byte: u8, client: TcpStream, core: Arc<ServerCore>) {
             let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
             return;
         }
-        let Some((mut remote, iface)) = core.open_balanced_connection(&targets).await else {
+        let Some((mut remote, iface)) = core.open_balanced_connection_for(&targets, Some(&host)).await else {
             let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
             return;
         };
@@ -908,6 +960,7 @@ pub struct ProxyController {
     tun_handle: Mutex<Option<TunHandle>>,
     tun_mode: AtomicBool,
     running: AtomicBool,
+    strategy: Mutex<String>,
     port: Mutex<u16>,
     started_at: Mutex<Option<Instant>>,
     last_sample: Mutex<Instant>,
@@ -922,6 +975,7 @@ impl ProxyController {
             tun_handle: Mutex::new(None),
             tun_mode: AtomicBool::new(false),
             running: AtomicBool::new(false),
+            strategy: Mutex::new("combine".into()),
             port: Mutex::new(1080),
             started_at: Mutex::new(None),
             last_sample: Mutex::new(Instant::now()),
@@ -950,6 +1004,7 @@ impl ProxyController {
         let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
 
         let core = ServerCore::new(&configs, auto_weight);
+        *core.strategy.lock().unwrap() = self.strategy.lock().unwrap().clone();
         if tun_mode {
             match start_tun(core.clone()) {
                 Ok(handle) => {
@@ -1037,20 +1092,24 @@ impl ProxyController {
                         continue;
                     }
                     let ip_str = iface.ip.lock().unwrap().clone();
-                    let ok = probe_uplink_health(&ip_str).await;
-                    if !ok {
+                    let rtt = probe_uplink_health(&ip_str).await;
+                    if let Some(ms) = rtt {
+                        iface.latency_ms.store(ms, Ordering::Relaxed);
+                        if health_core.set_failover(&iface, false) {
+                            let w = iface.weight.load(Ordering::Relaxed);
+                            health_core.record_event(
+                                "info",
+                                format!("{} health recovered — restored weight {w}", iface.label),
+                            );
+                        }
+                    } else {
+                        iface.latency_ms.store(u64::MAX, Ordering::Relaxed);
                         if health_core.set_failover(&iface, true) {
                             health_core.record_event(
                                 "warn",
                                 format!("{} health check failed — auto-failover active (weight -> 0)", iface.label),
                             );
                         }
-                    } else if health_core.set_failover(&iface, false) {
-                        let w = iface.weight.load(Ordering::Relaxed);
-                        health_core.record_event(
-                            "info",
-                            format!("{} health recovered — restored weight {w}", iface.label),
-                        );
                     }
                 }
             }
@@ -1098,6 +1157,17 @@ impl ProxyController {
         }
     }
 
+    pub fn set_strategy(&self, s: &str) {
+        let norm = match s {
+            "sticky" | "lowest_ping" | "backup" => s.to_string(),
+            _ => "combine".to_string(),
+        };
+        *self.strategy.lock().unwrap() = norm.clone();
+        if let Some(core) = self.core.lock().unwrap().as_ref() {
+            *core.strategy.lock().unwrap() = norm;
+        }
+    }
+
     pub fn clear_events(&self) {
         if let Some(core) = self.core.lock().unwrap().as_ref() {
             core.events.lock().unwrap().clear();
@@ -1135,6 +1205,7 @@ impl ProxyController {
                 host: "127.0.0.1".into(),
                 port,
                 auto_weight: false,
+                strategy: self.strategy.lock().unwrap().clone(),
                 tun_mode: false,
                 sys_proxy: is_system_proxy_active(),
                 uptime_sec: 0,
@@ -1155,6 +1226,7 @@ impl ProxyController {
                 host: "127.0.0.1".into(),
                 port,
                 auto_weight: false,
+                strategy: self.strategy.lock().unwrap().clone(),
                 tun_mode: false,
                 sys_proxy: is_system_proxy_active(),
                 uptime_sec: 0,
@@ -1207,6 +1279,10 @@ impl ProxyController {
                 enabled: iface.enabled.load(Ordering::Relaxed),
                 online: iface.online.load(Ordering::Relaxed),
                 failover: iface.health_failed.load(Ordering::Relaxed),
+                latency_ms: {
+                    let ms = iface.latency_ms.load(Ordering::Relaxed);
+                    if ms == u64::MAX { None } else { Some(ms) }
+                },
                 weight: iface.weight.load(Ordering::Relaxed),
                 cap_bytes: iface.cap_bytes.load(Ordering::Relaxed),
                 cap_reached: iface.cap_reached(),
@@ -1278,11 +1354,13 @@ impl ProxyController {
         }
 
         let events_vec: Vec<EngineEvent> = core.events.lock().unwrap().iter().cloned().collect();
+        let strategy_s = core.strategy.lock().unwrap().clone();
         ProxyStatus {
             running: true,
             host: "127.0.0.1".into(),
             port,
             auto_weight,
+            strategy: strategy_s,
             tun_mode: self.tun_mode.load(Ordering::Relaxed),
             sys_proxy: is_system_proxy_active(),
             uptime_sec,
@@ -1592,5 +1670,35 @@ mod tests {
         assert_eq!(iface.weight.load(Ordering::Relaxed), 4);
         assert!(iface.is_available());
         assert_eq!(core.rr_pool.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn routing_strategies_sticky_lowest_ping_backup() {
+        let core = ServerCore::new(
+            &[
+                mk_cfg("127.0.0.1", "SlowPrimary", 5, None, true),
+                mk_cfg("127.0.0.2", "FastSecondary", 1, None, true),
+            ],
+            false,
+        );
+        {
+            let ifaces = core.interfaces.lock().unwrap();
+            ifaces[0].latency_ms.store(90, Ordering::Relaxed);
+            ifaces[1].latency_ms.store(15, Ordering::Relaxed);
+        }
+
+        *core.strategy.lock().unwrap() = "lowest_ping".into();
+        let ord = core.next_interface_order_for(Some("example.com"));
+        assert_eq!(ord[0].label, "FastSecondary");
+
+        *core.strategy.lock().unwrap() = "backup".into();
+        let ord = core.next_interface_order_for(Some("example.com"));
+        assert_eq!(ord[0].label, "SlowPrimary");
+
+        *core.strategy.lock().unwrap() = "sticky".into();
+        let first = core.next_interface_order_for(Some("bank.example.com"))[0].label.clone();
+        for _ in 0..5 {
+            assert_eq!(core.next_interface_order_for(Some("bank.example.com"))[0].label, first);
+        }
     }
 }

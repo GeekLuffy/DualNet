@@ -283,7 +283,8 @@ mod imp {
                                     continue;
                                 }
                                 tokio::spawn(async move {
-                                    if let Some((remote, iface)) = c.open_balanced_connection(&[peer]).await {
+                                    let host_k = peer.ip().to_string();
+                                    if let Some((remote, iface)) = c.open_balanced_connection_for(&[peer], Some(&host_k)).await {
                                         c.pipe_bidirectional(tcp, remote, iface).await;
                                     }
                                 });
