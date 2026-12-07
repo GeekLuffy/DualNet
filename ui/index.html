@@ -222,6 +222,15 @@
     .kpi-v { font-family: var(--mono); font-size: 21px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
     .kpi-s { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 2px; }
 
+    .split-wrap {
+      background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+      padding: 8px 12px; display: flex; flex-direction: column; gap: 6px;
+      flex-shrink: 0; box-shadow: var(--card-shadow);
+    }
+    .split-head { display: flex; justify-content: space-between; align-items: center; font-family: var(--mono); font-size: 10px; color: var(--muted); }
+    .split-track { height: 7px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; display: flex; gap: 2px; }
+    .split-seg { height: 100%; transition: width 0.35s ease; border-radius: 2px; }
+
     /* Signature Live Routing Pipeline */
     .pipeline {
       height: 108px; flex-shrink: 0;
@@ -421,6 +430,14 @@
                 <div id="kVol" class="kpi-v">0 KB</div>
                 <div id="kUp" class="kpi-s">Uptime 0s</div>
               </div>
+            </section>
+
+            <section class="split-wrap">
+              <div class="split-head">
+                <span>CAPACITY SPLIT</span>
+                <span id="splitLegend">No active connections</span>
+              </div>
+              <div id="splitTrack" class="split-track"></div>
             </section>
 
             <section id="pipeSection" class="pipeline">
@@ -1085,6 +1102,7 @@
       const enabledCount = detected.filter(d => selectedState[d.name]?.enabled).length;
       const hint = document.getElementById("singleLinkHint");
       if (hint) hint.style.display = enabledCount === 1 ? "block" : "none";
+      renderSplitBar();
     }
 
     function dismissGuide() {
@@ -1112,6 +1130,7 @@
       if (selectedState[name]) selectedState[name].weight = parseInt(v, 10);
       const e = document.getElementById("wv-" + idx);
       if (e) e.textContent = v + "x";
+      renderSplitBar();
       pushUpdate();
     }
     function setC(name, v) {
@@ -1613,6 +1632,8 @@
         const sum = lastIfaces.filter(i => i.enabled).reduce((a, b) => a + b.rx_mbps + b.tx_mbps, 0);
         document.getElementById("splitSummary").textContent = running ? (sum > 0.05 ? `${sum.toFixed(1)} Mbps AGGREGATE` : "ACTIVE // IDLE") : "IDLE";
 
+        renderSplitBar();
+
         if (st.events && st.events.length > 0) {
           lastEvents = st.events;
           renderEvents();
@@ -1637,6 +1658,46 @@
 
         drawChart(lastIfaces);
       } catch (e) {}
+    }
+
+    function renderSplitBar() {
+      const track = document.getElementById("splitTrack");
+      const leg = document.getElementById("splitLegend");
+      if (!track || !leg) return;
+      const colors = getColors();
+      const enabled = detected
+        .map((d, idx) => ({
+          name: d.name,
+          color: colors[idx % colors.length],
+          st: selectedState[d.name],
+          live: lastIfaces.find(i => i.name === d.name),
+        }))
+        .filter(x => x.st?.enabled);
+      if (enabled.length === 0) {
+        track.innerHTML = "";
+        leg.textContent = "No active connections";
+        return;
+      }
+      const liveSum = enabled.reduce((a, x) => a + ((x.live?.rx_mbps || 0) + (x.live?.tx_mbps || 0)), 0);
+      const useLive = running && liveSum > 0.05;
+      const total = useLive
+        ? liveSum
+        : enabled.reduce((a, x) => a + (x.live?.failover ? 0 : (x.st?.weight || 1)), 0);
+      if (total <= 0) {
+        track.innerHTML = "";
+        leg.textContent = "All enabled connections in failover";
+        return;
+      }
+      track.innerHTML = enabled.map(x => {
+        const v = useLive ? ((x.live?.rx_mbps || 0) + (x.live?.tx_mbps || 0)) : (x.live?.failover ? 0 : (x.st?.weight || 1));
+        const pct = (v / total) * 100;
+        return `<div class="split-seg" style="width:${pct.toFixed(1)}%;background:${x.color};" title="${x.name}: ${pct.toFixed(0)}%"></div>`;
+      }).join("");
+      leg.innerHTML = enabled.map(x => {
+        const v = useLive ? ((x.live?.rx_mbps || 0) + (x.live?.tx_mbps || 0)) : (x.live?.failover ? 0 : (x.st?.weight || 1));
+        const pct = (v / total) * 100;
+        return `<span style="color:${x.color};margin-left:8px;">● ${x.name} ${pct.toFixed(0)}%</span>`;
+      }).join("");
     }
 
     let logFilter = "all";
