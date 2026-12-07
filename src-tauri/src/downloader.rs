@@ -390,11 +390,11 @@ async fn run_download_task(
         }
     }
 
-    let fname = disp_name.unwrap_or_else(|| infer_filename(&final_url));
+    let raw_name = disp_name.unwrap_or_else(|| infer_filename(&final_url));
+    let (fname, out_path) = unique_output_path(&save_dir, &raw_name);
     *task.filename.lock().unwrap() = fname.clone();
     *task.final_url.lock().unwrap() = final_url.clone();
     task.supports_range.store(supports_range, Ordering::Relaxed);
-    let out_path = save_dir.join(&fname);
     *task.save_path.lock().unwrap() = out_path.to_string_lossy().to_string();
     task.total_bytes.store(total_bytes, Ordering::Relaxed);
     *task.status.lock().unwrap() = "downloading".into();
@@ -643,6 +643,27 @@ fn parse_content_disposition(header: &str) -> Option<String> {
     None
 }
 
+fn unique_output_path(dir: &Path, filename: &str) -> (String, PathBuf) {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return (filename.to_string(), candidate);
+    }
+    let p = Path::new(filename);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(filename);
+    let ext = p.extension().and_then(|e| e.to_str());
+    for i in 1..=999 {
+        let next_name = match ext {
+            Some(e) if !e.is_empty() => format!("{stem} ({i}).{e}"),
+            _ => format!("{stem} ({i})"),
+        };
+        let next_path = dir.join(&next_name);
+        if !next_path.exists() {
+            return (next_name, next_path);
+        }
+    }
+    (filename.to_string(), candidate)
+}
+
 pub fn default_download_dir() -> PathBuf {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
@@ -793,6 +814,23 @@ mod tests {
         let snap = mgr.list().into_iter().find(|d| d.id == id).unwrap();
         assert_eq!(snap.status, "done");
         assert_eq!(std::fs::read(tmp_dir.join("paused.bin")).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn unique_output_path_avoids_overwrite() {
+        let tmp_dir = std::env::temp_dir().join(format!("dualnet_uniq_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let (n1, p1) = unique_output_path(&tmp_dir, "archive.zip");
+        assert_eq!(n1, "archive.zip");
+        std::fs::write(&p1, b"1").unwrap();
+
+        let (n2, p2) = unique_output_path(&tmp_dir, "archive.zip");
+        assert_eq!(n2, "archive (1).zip");
+        std::fs::write(&p2, b"2").unwrap();
+
+        let (n3, _) = unique_output_path(&tmp_dir, "archive.zip");
+        assert_eq!(n3, "archive (2).zip");
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
