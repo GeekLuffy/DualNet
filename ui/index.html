@@ -17,8 +17,23 @@
       --ice: #e2e8f0;
       --amber: #f59e0b;
       --rose: #ef4444;
+      --go-fg: #03150e;
       --mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
       --sans: "Segoe UI", -apple-system, Inter, sans-serif;
+    }
+    :root[data-theme="light"] {
+      --bg: #f4f6f9;
+      --surface: #ffffff;
+      --surface-2: #e9edf3;
+      --line: #d8dee8;
+      --line-hi: #bac4d4;
+      --text: #0f172a;
+      --muted: #64748b;
+      --emerald: #059669;
+      --ice: #334155;
+      --amber: #d97706;
+      --rose: #dc2626;
+      --go-fg: #ffffff;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
     html, body {
@@ -79,7 +94,7 @@
       border: none; cursor: pointer; font-family: var(--sans); font-weight: 600; font-size: 11px;
       padding: 5px 11px; border-radius: 4px; transition: 0.12s ease;
     }
-    .btn-go { background: var(--emerald); color: #03150e; font-weight: 700; }
+    .btn-go { background: var(--emerald); color: var(--go-fg); font-weight: 700; }
     .btn-go:hover { filter: brightness(1.1); }
     .btn-halt { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.4); }
     .btn-halt:hover { background: rgba(239, 68, 68, 0.24); }
@@ -444,6 +459,10 @@
                 <div><div class="set-lbl">Privacy Mask (HIDE IP)</div><div class="set-sub">Mask local and public IP addresses in the UI</div></div>
                 <button id="hideIpBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleHideIp()">OFF</button>
               </div>
+              <div class="set-row">
+                <div><div class="set-lbl">Appearance Theme</div><div class="set-sub">Switch between Dark and Light interface</div></div>
+                <button id="themeBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleTheme()">DARK</button>
+              </div>
             </section>
           </div>
         </div>
@@ -454,7 +473,30 @@
   <script>
     const invoke = window.__TAURI__?.core?.invoke;
     const tauriWin = window.__TAURI__?.window?.getCurrentWindow?.();
-    const COLORS = ["#10b981", "#e2e8f0", "#f59e0b", "#38bdf8", "#f43f5e"];
+    const DARK_COLORS = ["#10b981", "#e2e8f0", "#f59e0b", "#38bdf8", "#f43f5e"];
+    const LIGHT_COLORS = ["#059669", "#2563eb", "#d97706", "#0284c7", "#e11d48"];
+    function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+    function getColors() { return document.documentElement.getAttribute("data-theme") === "light" ? LIGHT_COLORS : DARK_COLORS; }
+
+    let theme = localStorage.getItem("dualnet.theme") === "light" ? "light" : "dark";
+    function applyTheme() {
+      if (theme === "light") document.documentElement.setAttribute("data-theme", "light");
+      else document.documentElement.removeAttribute("data-theme");
+      const b = document.getElementById("themeBtn");
+      if (b) {
+        b.textContent = theme === "light" ? "LIGHT" : "DARK";
+        b.style.borderColor = theme === "light" ? "var(--emerald)" : "var(--line)";
+        b.style.color = theme === "light" ? "var(--emerald)" : "var(--text)";
+      }
+    }
+    function toggleTheme() {
+      theme = theme === "light" ? "dark" : "light";
+      try { localStorage.setItem("dualnet.theme", theme); } catch {}
+      applyTheme();
+      drawPipeline();
+      drawChart(lastIfaces);
+    }
+    applyTheme();
 
     let detected = [];
     let selectedState = {};
@@ -1008,11 +1050,18 @@
       const nodes = active.length > 0 ? active : [{ label: "NO ACTIVE UPLINK", rx_mbps: 0, tx_mbps: 0, online: false, cap_reached: false }];
       const totalRate = nodes.reduce((a, b) => a + b.rx_mbps + b.tx_mbps, 0);
 
+      const colors = getColors();
+      const surfCol = cssVar("--surface") || "#0b0c10";
+      const lineHi = cssVar("--line-hi") || "#2f3646";
+      const textCol = cssVar("--text") || "#f3f4f6";
+      const mutedCol = cssVar("--muted") || "#71788a";
+      const emCol = cssVar("--emerald") || "#10b981";
+
       // Draw links & animated pulses
       nodes.forEach((n, idx) => {
         const y = ((idx + 1) / (nodes.length + 1)) * h;
         const rate = n.rx_mbps + n.tx_mbps;
-        const color = (!running || !n.online || n.cap_reached) ? "#2f3646" : COLORS[idx % COLORS.length];
+        const color = (!running || !n.online || n.cap_reached) ? lineHi : colors[idx % colors.length];
 
         ctx.strokeStyle = color;
         ctx.lineWidth = rate > 0.1 ? 2 : 1;
@@ -1037,12 +1086,12 @@
         }
 
         // Middle uplink node
-        ctx.fillStyle = "#0b0c10";
+        ctx.fillStyle = surfCol;
         ctx.strokeStyle = color;
         ctx.lineWidth = 1;
         ctx.fillRect(midX - 78, y - 11, 156, 22);
         ctx.strokeRect(midX - 78, y - 11, 156, 22);
-        ctx.fillStyle = "#f3f4f6";
+        ctx.fillStyle = textCol;
         ctx.font = "10px monospace";
         ctx.textAlign = "center";
         const pct = totalRate > 0.05 ? `${((rate / totalRate) * 100).toFixed(0)}%` : "0%";
@@ -1051,15 +1100,15 @@
 
       // Left & Right endpoint boxes
       const drawEnd = (cx, lbl, sub) => {
-        ctx.fillStyle = "#0b0c10";
-        ctx.strokeStyle = running ? "#10b981" : "#2f3646";
+        ctx.fillStyle = surfCol;
+        ctx.strokeStyle = running ? emCol : lineHi;
         ctx.fillRect(cx - 54, h / 2 - 15, 108, 30);
         ctx.strokeRect(cx - 54, h / 2 - 15, 108, 30);
-        ctx.fillStyle = "#f3f4f6";
+        ctx.fillStyle = textCol;
         ctx.font = "bold 10px monospace";
         ctx.textAlign = "center";
         ctx.fillText(lbl, cx, h / 2 - 2);
-        ctx.fillStyle = "#71788a";
+        ctx.fillStyle = mutedCol;
         ctx.font = "9px monospace";
         ctx.fillText(sub, cx, h / 2 + 10);
       };
@@ -1091,7 +1140,10 @@
       const pL = 42, pR = 10, pT = 12, pB = 18;
       const pW = w - pL - pR, pH = h - pT - pB;
 
-      ctx.strokeStyle = "#141822"; ctx.fillStyle = "#71788a"; ctx.font = "10px monospace"; ctx.textAlign = "left";
+      const colors = getColors();
+      const gridCol = cssVar("--line") || "#141822";
+      const mutedCol = cssVar("--muted") || "#71788a";
+      ctx.strokeStyle = gridCol; ctx.fillStyle = mutedCol; ctx.font = "10px monospace"; ctx.textAlign = "left";
       for (let g = 0; g <= 4; g++) {
         const y = pT + pH * (1 - g / 4);
         ctx.beginPath(); ctx.moveTo(pL, y); ctx.lineTo(w - pR, y); ctx.stroke();
@@ -1102,7 +1154,7 @@
       const leg = document.getElementById("chartLegend");
       leg.innerHTML = "";
       ifaces.forEach((i, idx) => {
-        const c = COLORS[idx % COLORS.length];
+        const c = colors[idx % colors.length];
         const cur = mode === "tx" ? i.tx_mbps : i.rx_mbps;
         leg.innerHTML += `<span style="color:${c}">■ ${i.label} ${cur.toFixed(1)}M</span>`;
         const arr = store[i.name] || [];
@@ -1138,8 +1190,9 @@
       if (x < 42 || x > r.width - 10 || lastIfaces.length === 0) { hoverIdx = -1; tip.style.display = "none"; return; }
       hoverIdx = Math.min(59, Math.max(0, Math.round(((x - 42) / (r.width - 52)) * 59)));
       const store = mode === "tx" ? txHist : rxHist;
+      const colors = getColors();
       tip.innerHTML = `<div style="color:var(--muted)">t-${59 - hoverIdx}s</div>` + lastIfaces.map((i, idx) =>
-        `<div style="color:${COLORS[idx % COLORS.length]}">${i.label}: ${((store[i.name] || [])[hoverIdx] || 0).toFixed(2)} Mbps</div>`
+        `<div style="color:${colors[idx % colors.length]}">${i.label}: ${((store[i.name] || [])[hoverIdx] || 0).toFixed(2)} Mbps</div>`
       ).join("");
       tip.style.display = "block";
       tip.style.left = Math.min(r.width - 140, Math.max(10, x + 10)) + "px";
