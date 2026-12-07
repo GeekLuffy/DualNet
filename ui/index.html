@@ -356,6 +356,10 @@
           <span style="flex:1;">Downloads</span>
           <span id="dlNavBadge" style="display:none;padding:1px 6px;border-radius:10px;background:var(--emerald);color:var(--go-fg);font-family:var(--mono);font-size:10px;font-weight:700;">0</span>
         </button>
+        <button id="nav-rules" class="nav-btn" onclick="setPage('rules')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>Live &amp; Rules</span>
+        </button>
         <button id="nav-logs" class="nav-btn" onclick="setPage('logs')">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
           <span>Logs &amp; Presets</span>
@@ -375,6 +379,15 @@
                 <button class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="pingAll()" title="Test latency & public IP on all enabled connections">TEST ALL</button>
                 <button class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="loadInterfaces()" title="Rescan network adapters">REFRESH</button>
                 <button id="autoBtn" class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="toggleAutoWeight()" title="Automatically balance speed share from live throughput">AUTO-BAL: OFF</button>
+              </div>
+            </div>
+            <div class="sec-head" style="padding:6px 10px;">
+              <span style="font-size:10px;">STRATEGY</span>
+              <div class="seg" style="flex:1;justify-content:space-between;margin-left:8px;">
+                <button id="sCombine" class="active" style="flex:1;padding:2px 4px;font-size:9px;" onclick="setStrategy('combine')" title="Split connections by share weight for max combined speed">COMBINE</button>
+                <button id="sSticky" style="flex:1;padding:2px 4px;font-size:9px;" onclick="setStrategy('sticky')" title="Keep same website/host on the same connection (great for banking & logins)">STICKY</button>
+                <button id="sPing" style="flex:1;padding:2px 4px;font-size:9px;" onclick="setStrategy('lowest_ping')" title="Prefer connection with lowest measured latency (great for calls & gaming)">LOW PING</button>
+                <button id="sBackup" style="flex:1;padding:2px 4px;font-size:9px;" onclick="setStrategy('backup')" title="Use primary highest-share connection only; use others only as backup">BACKUP</button>
               </div>
             </div>
             <div id="nicList" class="rail-scroll"></div>
@@ -466,6 +479,41 @@
                   </div>
                 </div>
                 <div id="dlList" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;"></div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <div id="page-rules" class="page">
+          <div class="logs-grid">
+            <section class="card">
+              <div class="sec-head">
+                <span>LIVE ACTIVE CONNECTIONS (<span id="liveConnCount">0</span>)</span>
+                <span style="font-size:10px;color:var(--muted);">Real-time sockets &amp; tunnels</span>
+              </div>
+              <div id="liveConnList" class="card-body" style="display:flex;flex-direction:column;gap:5px;">
+                <div style="font-family:var(--mono);font-size:11px;color:var(--muted);">No active connections yet. Start the engine and browse or download to see live routing.</div>
+              </div>
+            </section>
+
+            <section class="card">
+              <div class="sec-head"><span>BYPASS &amp; PINNING RULES</span></div>
+              <div class="card-body" style="display:flex;flex-direction:column;gap:10px;">
+                <div class="dl-toolbar">
+                  <div style="display:flex;gap:6px;">
+                    <input id="rulePat" class="dl-in" type="text" placeholder="Domain or IP (e.g. *.bank.com, 192.168.*, zoom.us)" style="padding:5px 8px;font-size:11px;" />
+                    <button class="btn-go" style="padding:5px 11px;" onclick="addRule()">Add</button>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <select id="ruleAct" class="dl-in" style="padding:4px 8px;font-size:11px;" onchange="document.getElementById('ruleTarget').style.display = this.value === 'pin' ? '' : 'none'">
+                      <option value="pin">Pin to Connection</option>
+                      <option value="primary">Primary Only (No Split)</option>
+                      <option value="block">Block</option>
+                    </select>
+                    <select id="ruleTarget" class="dl-in" style="padding:4px 8px;font-size:11px;"></select>
+                  </div>
+                </div>
+                <div id="rulesList" style="display:flex;flex-direction:column;gap:6px;"></div>
               </div>
             </section>
           </div>
@@ -588,6 +636,8 @@
     let autoConnect = false;
     let hideIp = false;
     let routeMode = "proxy"; // "proxy" | "sys" | "tun"
+    let strategy = "combine";
+    let rules = [];
     let mode = "rx";
     let rxHist = {}, txHist = {};
     let peakRx = 0, peakTx = 0;
@@ -637,7 +687,7 @@
       if (configLoaded && !running) pushUpdate();
     }
     function setPage(p) {
-      ["overview", "downloads", "logs", "settings"].forEach(id => {
+      ["overview", "downloads", "rules", "logs", "settings"].forEach(id => {
         document.getElementById("page-" + id)?.classList.toggle("active", id === p);
         document.getElementById("nav-" + id)?.classList.toggle("active", id === p);
       });
@@ -937,12 +987,16 @@
           if (cfg.port) { document.getElementById("portInput").value = cfg.port; syncPorts(); }
           autoWeight = !!cfg.auto_weight;
           autoConnect = !!cfg.auto_connect;
+          strategy = cfg.strategy || "combine";
+          rules = Array.isArray(cfg.rules) ? cfg.rules : [];
           if (cfg.download_dir) {
             document.getElementById("dlDir").value = cfg.download_dir;
             syncDlDirLabel();
           }
           routeMode = cfg.tun_mode ? "tun" : (cfg.sys_proxy ? "sys" : "proxy");
           renderRouteMode();
+          renderStrategy();
+          renderRules();
           renderAutoBtn();
           renderAutoConnBtn();
           if (cfg.interfaces) {
@@ -962,6 +1016,10 @@
         }
       }
       renderNics();
+      const sel = document.getElementById("ruleTarget");
+      if (sel) {
+        sel.innerHTML = detected.map(d => `<option value="${d.name}">${d.name}</option>`).join("");
+      }
     }
 
     function nicBadge(live, st) {
@@ -1097,6 +1155,49 @@
       pushUpdate();
     }
 
+    function setStrategy(s) {
+      strategy = s;
+      renderStrategy();
+      pushUpdate();
+    }
+    function renderStrategy() {
+      document.getElementById("sCombine")?.classList.toggle("active", strategy === "combine");
+      document.getElementById("sSticky")?.classList.toggle("active", strategy === "sticky");
+      document.getElementById("sPing")?.classList.toggle("active", strategy === "lowest_ping");
+      document.getElementById("sBackup")?.classList.toggle("active", strategy === "backup");
+    }
+
+    function addRule() {
+      const pat = (document.getElementById("rulePat")?.value || "").trim();
+      if (!pat) { showToast("Enter a domain or IP pattern first."); return; }
+      const action = document.getElementById("ruleAct")?.value || "pin";
+      const target_iface = action === "pin" ? (document.getElementById("ruleTarget")?.value || null) : null;
+      rules.push({ pattern: pat, action, target_iface });
+      document.getElementById("rulePat").value = "";
+      renderRules();
+      pushUpdate();
+    }
+    function removeRule(idx) {
+      rules.splice(idx, 1);
+      renderRules();
+      pushUpdate();
+    }
+    function renderRules() {
+      const box = document.getElementById("rulesList");
+      if (!box) return;
+      if (rules.length === 0) {
+        box.innerHTML = `<div style="font-family:var(--mono);font-size:11px;color:var(--muted);">No custom rules yet. Add a domain (e.g. *.bank.com) to pin it or avoid IP-splitting.</div>`;
+        return;
+      }
+      box.innerHTML = rules.map((r, idx) => {
+        const desc = r.action === "pin" ? `PIN → ${r.target_iface || "Primary"}` : (r.action === "primary" ? "PRIMARY ONLY" : "BLOCK");
+        return `<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 9px;background:var(--bg);border:1px solid var(--line);border-radius:4px;font-family:var(--mono);font-size:11px;">
+          <span><strong style="color:var(--text);">${r.pattern}</strong> <span style="color:var(--emerald);margin-left:8px;">${desc}</span></span>
+          <button class="btn-flat" style="padding:2px 7px;font-size:10px;" onclick="removeRule(${idx})">Remove</button>
+        </div>`;
+      }).join("");
+    }
+
     function pushUpdate() {
       clearTimeout(updateTimer);
       updateTimer = setTimeout(async () => {
@@ -1109,7 +1210,7 @@
         }));
         const port = parseInt(document.getElementById("portInput").value, 10) || 1080;
         const downloadDir = (document.getElementById("dlDir")?.value || "").trim() || null;
-        await invoke("update_config", { interfaces: ifaces, port, autoWeight, autoConnect, downloadDir, configState: selectedState });
+        await invoke("update_config", { interfaces: ifaces, port, autoWeight, autoConnect, downloadDir, strategy, rules, configState: selectedState });
       }, 200);
     }
 
@@ -1216,6 +1317,8 @@
           autoWeight,
           tunMode: routeMode === "tun",
           sysProxy: routeMode === "sys",
+          strategy,
+          rules,
           configState: selectedState,
         });
         rxHist = {}; txHist = {}; peakRx = 0; peakTx = 0;
@@ -1502,6 +1605,23 @@
         if (st.events && st.events.length > 0) {
           lastEvents = st.events;
           renderEvents();
+        }
+        const conns = st.active_conns || [];
+        const lcc = document.getElementById("liveConnCount");
+        if (lcc) lcc.textContent = conns.length;
+        const lcl = document.getElementById("liveConnList");
+        if (lcl) {
+          if (conns.length === 0) {
+            lcl.innerHTML = `<div style="font-family:var(--mono);font-size:11px;color:var(--muted);">No active connections yet. Start the engine and browse or download to see live routing.</div>`;
+          } else {
+            lcl.innerHTML = conns.map(c =>
+              `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 9px;background:var(--bg);border:1px solid var(--line);border-radius:4px;font-family:var(--mono);font-size:11px;">
+                <span style="color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%;">${c.host}</span>
+                <span style="color:var(--emerald);">${c.iface}</span>
+                <span style="color:var(--muted);">↓${fmtBytes(c.rx_bytes)} ↑${fmtBytes(c.tx_bytes)} • ${c.age_sec}s</span>
+              </div>`
+            ).join("");
+          }
         }
 
         drawChart(lastIfaces);
