@@ -297,6 +297,22 @@ fn cancel_download(state: State<AppState>, id: u64) {
 }
 
 #[tauri::command]
+fn pause_download(state: State<AppState>, id: u64) -> Result<(), String> {
+    state.downloads.pause(id)
+}
+
+#[tauri::command]
+async fn resume_download(
+    state: State<'_, AppState>,
+    id: u64,
+    interfaces: Vec<(String, String, u32)>,
+) -> Result<(), String> {
+    state
+        .downloads
+        .resume_with_controller(id, interfaces, Some(state.controller.clone()))
+}
+
+#[tauri::command]
 fn remove_download(state: State<AppState>, id: u64) {
     state.downloads.remove(id);
 }
@@ -430,6 +446,8 @@ fn main() {
             pick_downloads_folder,
             get_downloads,
             cancel_download,
+            pause_download,
+            resume_download,
             remove_download,
             retry_download,
             get_auto_start_status,

@@ -51,6 +51,10 @@ struct DownloadTask {
     status: Mutex<String>,
     error: Mutex<Option<String>>,
     cancelled: AtomicBool,
+    paused: AtomicBool,
+    supports_range: AtomicBool,
+    final_url: Mutex<String>,
+    remaining_ranges: Arc<Mutex<VecDeque<(u64, u64)>>>,
     segments: Mutex<Vec<Arc<SegmentState>>>,
 }
 
@@ -127,8 +131,76 @@ impl DownloadManager {
         let tasks = self.tasks.lock().unwrap();
         if let Some(t) = tasks.iter().find(|t| t.id == id) {
             t.cancelled.store(true, Ordering::SeqCst);
+            t.paused.store(false, Ordering::SeqCst);
             *t.status.lock().unwrap() = "cancelled".into();
         }
+    }
+
+    pub fn pause(&self, id: u64) -> Result<(), String> {
+        let tasks = self.tasks.lock().unwrap();
+        let t = tasks
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or_else(|| "Download entry not found.".to_string())?;
+        if !t.supports_range.load(Ordering::Relaxed) {
+            return Err("Server does not support HTTP Range pause/resume.".into());
+        }
+        t.paused.store(true, Ordering::SeqCst);
+        *t.status.lock().unwrap() = "paused".into();
+        Ok(())
+    }
+
+    pub fn resume_with_controller(
+        &self,
+        id: u64,
+        interfaces: Vec<(String, String, u32)>,
+        controller: Option<Arc<ProxyController>>,
+    ) -> Result<(), String> {
+        if interfaces.is_empty() {
+            return Err("Enable at least one network uplink first.".into());
+        }
+        let task = {
+            let tasks = self.tasks.lock().unwrap();
+            tasks
+                .iter()
+                .find(|t| t.id == id)
+                .cloned()
+                .ok_or_else(|| "Download entry not found.".to_string())?
+        };
+        if *task.status.lock().unwrap() != "paused" {
+            return Err("Download is not paused.".into());
+        }
+
+        let segs: Vec<Arc<SegmentState>> = interfaces
+            .iter()
+            .map(|(label, ip, _)| {
+                Arc::new(SegmentState {
+                    label: label.clone(),
+                    ip: ip.clone(),
+                    bytes: AtomicU64::new(0),
+                    last_bytes: AtomicU64::new(0),
+                })
+            })
+            .collect();
+        *task.segments.lock().unwrap() = segs;
+        task.paused.store(false, Ordering::SeqCst);
+        *task.error.lock().unwrap() = None;
+        *task.status.lock().unwrap() = "downloading".into();
+
+        let fut = async move {
+            if let Err(err) = resume_download_task(task.clone(), interfaces, controller).await {
+                if !task.cancelled.load(Ordering::SeqCst) && !task.paused.load(Ordering::SeqCst) {
+                    *task.error.lock().unwrap() = Some(err);
+                    *task.status.lock().unwrap() = "error".into();
+                }
+            }
+        };
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(fut);
+        } else {
+            tauri::async_runtime::spawn(fut);
+        }
+        Ok(())
     }
 
     pub fn remove(&self, id: u64) {
@@ -190,6 +262,10 @@ impl DownloadManager {
             status: Mutex::new("probing".into()),
             error: Mutex::new(None),
             cancelled: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            supports_range: AtomicBool::new(false),
+            final_url: Mutex::new(url.clone()),
+            remaining_ranges: Arc::new(Mutex::new(VecDeque::new())),
             segments: Mutex::new(segs),
         });
 
@@ -197,7 +273,7 @@ impl DownloadManager {
 
         let fut = async move {
             if let Err(err) = run_download_task(task.clone(), save_dir, interfaces, controller).await {
-                if !task.cancelled.load(Ordering::SeqCst) {
+                if !task.cancelled.load(Ordering::SeqCst) && !task.paused.load(Ordering::SeqCst) {
                     *task.error.lock().unwrap() = Some(err);
                     *task.status.lock().unwrap() = "error".into();
                 }
@@ -299,6 +375,8 @@ async fn run_download_task(
 
     let fname = disp_name.unwrap_or_else(|| infer_filename(&final_url));
     *task.filename.lock().unwrap() = fname.clone();
+    *task.final_url.lock().unwrap() = final_url.clone();
+    task.supports_range.store(supports_range, Ordering::Relaxed);
     let out_path = save_dir.join(&fname);
     *task.save_path.lock().unwrap() = out_path.to_string_lossy().to_string();
     task.total_bytes.store(total_bytes, Ordering::Relaxed);
@@ -352,17 +430,46 @@ async fn run_download_task(
         return Ok(());
     }
 
-    // Work-stealing 2 MB range queue across all enabled uplinks (weighted worker counts)
+    // Work-stealing range queue across all enabled uplinks (weighted worker counts)
     let chunk_size: u64 = (total_bytes / 16).clamp(512 * 1024, 4 * 1024 * 1024);
-    let mut queue = VecDeque::new();
-    let mut pos = 0u64;
-    while pos < total_bytes {
-        let end = (pos + chunk_size - 1).min(total_bytes - 1);
-        queue.push_back((pos, end));
-        pos = end + 1;
+    {
+        let mut queue = task.remaining_ranges.lock().unwrap();
+        queue.clear();
+        let mut pos = 0u64;
+        while pos < total_bytes {
+            let end = (pos + chunk_size - 1).min(total_bytes - 1);
+            queue.push_back((pos, end));
+            pos = end + 1;
+        }
     }
-    let queue_arc = Arc::new(Mutex::new(queue));
 
+    run_range_workers(task, file_arc, final_url, interfaces, controller).await
+}
+
+async fn resume_download_task(
+    task: Arc<DownloadTask>,
+    interfaces: Vec<(String, String, u32)>,
+    controller: Option<Arc<ProxyController>>,
+) -> Result<(), String> {
+    let out_path = PathBuf::from(task.save_path.lock().unwrap().clone());
+    let final_url = task.final_url.lock().unwrap().clone();
+    let file = OpenOptions::new()
+        .write(true)
+        .read(true)
+        .open(&out_path)
+        .map_err(|e| format!("Failed to reopen {}: {e}", out_path.display()))?;
+    let file_arc = Arc::new(Mutex::new(file));
+    run_range_workers(task, file_arc, final_url, interfaces, controller).await
+}
+
+async fn run_range_workers(
+    task: Arc<DownloadTask>,
+    file_arc: Arc<Mutex<std::fs::File>>,
+    final_url: String,
+    interfaces: Vec<(String, String, u32)>,
+    controller: Option<Arc<ProxyController>>,
+) -> Result<(), String> {
+    let queue_arc = task.remaining_ranges.clone();
     let segs_snapshot = task.segments.lock().unwrap().clone();
     let mut worker_handles = Vec::new();
     for ((_, ip_str, weight), seg) in interfaces.into_iter().zip(segs_snapshot.into_iter()) {
@@ -388,7 +495,7 @@ async fn run_download_task(
 
                 let mut retries = 0u32;
                 loop {
-                    if t.cancelled.load(Ordering::SeqCst) {
+                    if t.cancelled.load(Ordering::SeqCst) || t.paused.load(Ordering::SeqCst) {
                         return Ok::<(), String>(());
                     }
                     let next_range = { q.lock().unwrap().pop_front() };
@@ -423,6 +530,12 @@ async fn run_download_task(
                     let mut chunk_err = None;
                     while let Some(chunk) = stream.next().await {
                         if t.cancelled.load(Ordering::SeqCst) {
+                            return Ok(());
+                        }
+                        if t.paused.load(Ordering::SeqCst) {
+                            if offset <= end {
+                                q.lock().unwrap().push_front((offset, end));
+                            }
                             return Ok(());
                         }
                         match chunk {
@@ -475,12 +588,13 @@ async fn run_download_task(
         }
     }
 
+    if task.cancelled.load(Ordering::SeqCst) || task.paused.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     if !queue_arc.lock().unwrap().is_empty() {
         return Err(first_err.unwrap_or_else(|| "Incomplete download".into()));
     }
-    if !task.cancelled.load(Ordering::SeqCst) {
-        *task.status.lock().unwrap() = "done".into();
-    }
+    *task.status.lock().unwrap() = "done".into();
     Ok(())
 }
 
@@ -587,6 +701,77 @@ mod tests {
         assert_eq!(snap.downloaded_bytes, payload.len() as u64);
         let written = std::fs::read(tmp_dir.join("test_file.bin")).unwrap();
         assert_eq!(written, payload);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn pause_and_resume_completes_download() {
+        let payload: Vec<u8> = (0..1_200_000).map(|i| (i % 251) as u8).collect();
+        let payload_arc = Arc::new(payload.clone());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let data = payload_arc.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let Ok(n) = sock.read(&mut buf).await else { return; };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("HEAD ") {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                            data.len()
+                        );
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        return;
+                    }
+                    if let Some(line) = req.lines().find(|l| l.to_ascii_lowercase().starts_with("range:")) {
+                        let spec = line.split('=').nth(1).unwrap_or("0-0").trim();
+                        let (s, e) = spec.split_once('-').unwrap();
+                        let start: usize = s.parse().unwrap();
+                        let end: usize = e.parse::<usize>().unwrap().min(data.len() - 1);
+                        let slice = &data[start..=end];
+                        let hdr = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                            slice.len(), start, end, data.len()
+                        );
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                        let _ = sock.write_all(slice).await;
+                    }
+                });
+            }
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("dualnet_pr_test_{}", std::process::id()));
+        let mgr = DownloadManager::new();
+        let ifaces = vec![("UplinkA".into(), "127.0.0.1".into(), 1)];
+        let id = mgr
+            .start(format!("http://127.0.0.1:{port}/paused.bin"), tmp_dir.clone(), ifaces.clone())
+            .unwrap();
+
+        for _ in 0..30 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            if mgr.list().iter().any(|d| d.id == id && d.status == "downloading") {
+                break;
+            }
+        }
+        mgr.pause(id).unwrap();
+        assert_eq!(mgr.list().into_iter().find(|d| d.id == id).unwrap().status, "paused");
+
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        mgr.resume_with_controller(id, ifaces, None).unwrap();
+
+        for _ in 0..80 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if mgr.list().iter().any(|d| d.id == id && d.status == "done") {
+                break;
+            }
+        }
+        let snap = mgr.list().into_iter().find(|d| d.id == id).unwrap();
+        assert_eq!(snap.status, "done");
+        assert_eq!(std::fs::read(tmp_dir.join("paused.bin")).unwrap(), payload);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
