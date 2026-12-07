@@ -1,0 +1,795 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DualNet</title>
+  <style>
+    :root {
+      --bg: #050507;
+      --surface: #0b0c10;
+      --surface-2: #11131a;
+      --line: #1d212b;
+      --line-hi: #2f3646;
+      --text: #f3f4f6;
+      --muted: #71788a;
+      --emerald: #10b981;
+      --ice: #e2e8f0;
+      --amber: #f59e0b;
+      --rose: #ef4444;
+      --mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      --sans: "Segoe UI", -apple-system, Inter, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    html, body {
+      height: 100%; overflow: hidden;
+      background: var(--bg); color: var(--text);
+      font-family: var(--sans); font-size: 12px;
+      -webkit-font-smoothing: antialiased;
+    }
+    ::-webkit-scrollbar { width: 5px; height: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--line-hi); border-radius: 2px; }
+
+    .shell {
+      display: flex; flex-direction: column; height: 100vh;
+      border: 1px solid var(--line);
+    }
+
+    /* Frameless Custom Titlebar */
+    .titlebar {
+      height: 44px; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 0 0 14px; background: var(--surface); border-bottom: 1px solid var(--line);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .mark {
+      width: 22px; height: 22px; border-radius: 4px; background: var(--bg);
+      border: 1px solid var(--line-hi); display: grid; place-items: center;
+    }
+    .mark-bars { display: flex; align-items: flex-end; gap: 2px; height: 11px; }
+    .mark-bars span:first-child { width: 4px; height: 11px; background: var(--emerald); border-radius: 1px; }
+    .mark-bars span:last-child { width: 4px; height: 7px; background: var(--ice); border-radius: 1px; }
+    .brand-name { font-family: var(--mono); font-weight: 700; font-size: 13px; letter-spacing: 1px; }
+    .brand-ver { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+
+    .bar-center { display: flex; align-items: center; gap: 8px; }
+    .state-tag {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 9px; border-radius: 4px; font-family: var(--mono); font-size: 10px; font-weight: 700;
+      background: var(--bg); border: 1px solid var(--line);
+    }
+    .led { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+    .led.on { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+
+    .endpoint {
+      font-family: var(--mono); font-size: 11px; color: var(--emerald);
+      padding: 3px 9px; border-radius: 4px; background: var(--bg); border: 1px solid var(--line);
+      cursor: pointer;
+    }
+    .endpoint:hover { border-color: var(--emerald); }
+    .port-in {
+      width: 58px; padding: 3px 6px; border-radius: 4px; border: 1px solid var(--line);
+      background: var(--bg); color: var(--text); font-family: var(--mono); font-size: 11px;
+    }
+
+    button {
+      border: none; cursor: pointer; font-family: var(--sans); font-weight: 600; font-size: 11px;
+      padding: 5px 11px; border-radius: 4px; transition: 0.12s ease;
+    }
+    .btn-go { background: var(--emerald); color: #03150e; font-weight: 700; }
+    .btn-go:hover { filter: brightness(1.1); }
+    .btn-halt { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.4); }
+    .btn-halt:hover { background: rgba(239, 68, 68, 0.24); }
+    .btn-flat { background: var(--surface-2); color: var(--text); border: 1px solid var(--line); }
+    .btn-flat:hover { border-color: var(--line-hi); }
+
+    .win-btns { display: flex; height: 100%; margin-left: 8px; }
+    .win-btn {
+      width: 42px; height: 100%; border-radius: 0; background: transparent; color: var(--muted);
+      font-family: var(--mono); font-size: 12px; display: grid; place-items: center; padding: 0;
+    }
+    .win-btn:hover { background: var(--surface-2); color: var(--text); }
+    .win-btn.close:hover { background: #dc2626; color: #fff; }
+
+    /* Main Grid */
+    .grid {
+      flex: 1; min-height: 0;
+      display: grid; grid-template-columns: 330px 1fr;
+    }
+
+    /* Left Uplinks Rail */
+    .rail {
+      border-right: 1px solid var(--line); background: var(--surface);
+      display: flex; flex-direction: column; min-height: 0;
+    }
+    .sec-head {
+      padding: 9px 14px; border-bottom: 1px solid var(--line);
+      display: flex; align-items: center; justify-content: space-between;
+      font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: 0.9px; color: var(--muted);
+    }
+    .rail-scroll { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+
+    .nic {
+      background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 11px;
+    }
+    .nic.active { border-color: var(--line-hi); }
+    .nic.virtual { opacity: 0.55; }
+    .nic-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .nic-name { font-weight: 700; font-size: 12px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .badge {
+      font-family: var(--mono); font-size: 9px; font-weight: 700; padding: 1px 5px;
+      border-radius: 3px; text-transform: uppercase;
+    }
+    .nic-ip { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+    .sw { position: relative; width: 32px; height: 18px; flex-shrink: 0; }
+    .sw input { opacity: 0; width: 0; height: 0; }
+    .sw-track { position: absolute; inset: 0; background: #202531; border-radius: 3px; cursor: pointer; transition: 0.15s; }
+    .sw-track:before {
+      content: ""; position: absolute; width: 12px; height: 12px; left: 3px; bottom: 3px;
+      background: #9ca3af; border-radius: 2px; transition: 0.15s;
+    }
+    input:checked + .sw-track { background: rgba(16, 185, 129, 0.25); border: 1px solid var(--emerald); }
+    input:checked + .sw-track:before { transform: translateX(14px); background: var(--emerald); }
+
+    .nic-stats {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+      margin: 9px 0 7px; padding: 7px; background: var(--surface); border: 1px solid var(--line); border-radius: 3px;
+      font-family: var(--mono); font-variant-numeric: tabular-nums;
+    }
+    .ns-k { font-size: 9px; color: var(--muted); }
+    .ns-v { font-size: 11px; font-weight: 700; margin-top: 2px; }
+
+    .cap-bar { height: 2px; background: var(--line); margin-bottom: 8px; display: none; }
+    .cap-bar.show { display: block; }
+    .cap-fill { height: 100%; width: 0%; background: var(--emerald); transition: width 0.3s; }
+
+    .nic-ctrl { display: flex; align-items: center; justify-content: space-between; gap: 5px; font-family: var(--mono); font-size: 10px; color: var(--muted); }
+    .nic-ctrl input[type="range"] { width: 64px; accent-color: var(--emerald); }
+    .cap-in {
+      width: 48px; padding: 2px 4px; border-radius: 3px; border: 1px solid var(--line);
+      background: var(--surface); color: var(--text); font-family: var(--mono); font-size: 10px;
+    }
+    .probe-out { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-top: 6px; min-height: 13px; }
+
+    /* Right Telemetry Stage */
+    .stage {
+      display: flex; flex-direction: column; min-height: 0; min-width: 0;
+      padding: 12px; gap: 10px;
+    }
+
+    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; flex-shrink: 0; }
+    .kpi {
+      background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 10px 12px;
+    }
+    .kpi-k { font-family: var(--mono); font-size: 9px; letter-spacing: 0.8px; color: var(--muted); text-transform: uppercase; }
+    .kpi-v { font-family: var(--mono); font-size: 20px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .kpi-s { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-top: 2px; }
+
+    /* Signature Live Routing Pipeline */
+    .pipeline {
+      height: 108px; flex-shrink: 0;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 4px;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .pipe-canvas { flex: 1; width: 100%; display: block; background: var(--bg); }
+
+    /* Telemetry Chart */
+    .chart-box {
+      flex: 1; min-height: 150px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 4px;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .chart-wrap { flex: 1; min-height: 0; position: relative; padding: 6px 8px 8px; background: var(--bg); }
+    canvas#speedChart { width: 100%; height: 100%; display: block; }
+    .tip {
+      position: absolute; pointer-events: none; display: none;
+      background: var(--surface); border: 1px solid var(--line-hi); border-radius: 4px;
+      padding: 5px 8px; font-family: var(--mono); font-size: 10px;
+    }
+
+    .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 3px; padding: 2px; gap: 2px; }
+    .seg button { padding: 2px 8px; font-size: 10px; border-radius: 2px; background: transparent; color: var(--muted); }
+    .seg button.active { background: var(--surface-2); color: var(--text); }
+
+    /* Bottom Log / Presets */
+    .drawer {
+      height: 138px; flex-shrink: 0;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 4px;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .drawer-scroll { flex: 1; overflow-y: auto; padding: 8px 12px; }
+    .ev { display: flex; gap: 10px; font-family: var(--mono); font-size: 10px; padding: 3px 0; border-bottom: 1px solid #12151d; }
+    .ev-t { color: var(--muted); }
+    .ev-i { color: var(--emerald); }
+    .ev-w { color: var(--amber); }
+
+    .presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .p-item { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 7px 9px; }
+    .p-top { display: flex; justify-content: space-between; font-weight: 700; font-size: 11px; margin-bottom: 3px; }
+    .p-cmd { font-family: var(--mono); font-size: 9px; color: var(--muted); word-break: break-all; user-select: text; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region>
+        <div class="mark"><div class="mark-bars"><span></span><span></span></div></div>
+        <span class="brand-name">DUALNET</span>
+        <span class="brand-ver">v2.0 // MULTI-WAN</span>
+      </div>
+
+      <div class="bar-center">
+        <div class="state-tag"><span id="led" class="led"></span><span id="stateText">STANDBY</span></div>
+        <span id="endpointChip" class="endpoint" onclick="copyEndpoint(this)" title="Click to copy">127.0.0.1:<span id="chipPort">1080</span></span>
+        <input id="portInput" class="port-in" type="number" value="1080" min="1024" max="65535" onchange="syncPorts()" />
+        <button class="btn-flat" onclick="loadInterfaces()">Refresh</button>
+        <button class="btn-flat" onclick="exportCsv()">Export CSV</button>
+        <button id="toggleBtn" class="btn-go" onclick="toggleProxy()">Start Engine</button>
+      </div>
+
+      <div class="win-btns">
+        <button class="win-btn" onclick="winMin()" title="Minimize">—</button>
+        <button class="win-btn" onclick="winMax()" title="Maximize">□</button>
+        <button class="win-btn close" onclick="winHide()" title="Minimize to Tray">×</button>
+      </div>
+    </header>
+
+    <div class="grid">
+      <aside class="rail">
+        <div class="sec-head">
+          <span>NETWORK UPLINKS</span>
+          <span id="nicCount">0</span>
+        </div>
+        <div id="nicList" class="rail-scroll"></div>
+      </aside>
+
+      <main class="stage">
+        <section class="kpis">
+          <div class="kpi">
+            <div class="kpi-k">Downlink</div>
+            <div id="kMbs" class="kpi-v" style="color:var(--emerald)">0.00 MB/s</div>
+            <div id="kMbps" class="kpi-s">0.00 Mbps</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-k">Uplink</div>
+            <div id="kTx" class="kpi-v" style="color:var(--ice)">0.00 Mbps</div>
+            <div class="kpi-s">Combined Tx</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-k">Tunnels</div>
+            <div id="kConns" class="kpi-v">0</div>
+            <div id="kFails" class="kpi-s">0 failures</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-k">Session</div>
+            <div id="kVol" class="kpi-v">0 KB</div>
+            <div id="kUp" class="kpi-s">Uptime 0s</div>
+          </div>
+        </section>
+
+        <section class="pipeline">
+          <div class="sec-head">
+            <span>LIVE ROUTING PIPELINE</span>
+            <span id="splitSummary">IDLE</span>
+          </div>
+          <canvas id="pipeCanvas" class="pipe-canvas"></canvas>
+        </section>
+
+        <section class="chart-box">
+          <div class="sec-head">
+            <span>THROUGHPUT TELEMETRY (MBPS)</span>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <div id="chartLegend" style="display:flex;gap:10px;text-transform:none;"></div>
+              <div class="seg">
+                <button id="mRx" class="active" onclick="setMode('rx')">RX</button>
+                <button id="mTx" onclick="setMode('tx')">TX</button>
+              </div>
+            </div>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="speedChart"></canvas>
+            <div id="chartTip" class="tip"></div>
+          </div>
+        </section>
+
+        <section class="drawer">
+          <div class="sec-head">
+            <div class="seg">
+              <button id="tEv" class="active" onclick="setTab('ev')">ENGINE LOG</button>
+              <button id="tPr" onclick="setTab('pr')">CLIENT PRESETS</button>
+            </div>
+            <span>SOCKS5 TCP/UDP + HTTP CONNECT</span>
+          </div>
+          <div id="dEv" class="drawer-scroll">
+            <div class="ev"><span class="ev-t">--:--:--</span><span class="ev-i">Ready. Select physical uplinks and click Start Engine.</span></div>
+          </div>
+          <div id="dPr" class="drawer-scroll" style="display:none;">
+            <div class="presets">
+              <div class="p-item"><div class="p-top"><span>qBittorrent / FDM</span></div><div class="p-cmd">SOCKS5 • 127.0.0.1:<span class="p-port">1080</span> (TCP-only recommended)</div></div>
+              <div class="p-item"><div class="p-top"><span>FoxyProxy</span></div><div class="p-cmd">SOCKS5 / HTTP • 127.0.0.1:<span class="p-port">1080</span> • No Auth</div></div>
+              <div class="p-item"><div class="p-top"><span>aria2c</span><button class="btn-flat" style="padding:1px 6px;font-size:9px;" onclick="copyText(document.getElementById('c-aria').textContent, this)">Copy</button></div><div class="p-cmd" id="c-aria">aria2c -x 16 -s 16 --all-proxy=http://127.0.0.1:1080 &lt;URL&gt;</div></div>
+              <div class="p-item"><div class="p-top"><span>yt-dlp</span><button class="btn-flat" style="padding:1px 6px;font-size:9px;" onclick="copyText(document.getElementById('c-yt').textContent, this)">Copy</button></div><div class="p-cmd" id="c-yt">yt-dlp --proxy socks5://127.0.0.1:1080 &lt;URL&gt;</div></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script>
+    const invoke = window.__TAURI__?.core?.invoke;
+    const tauriWin = window.__TAURI__?.window?.getCurrentWindow?.();
+    const COLORS = ["#10b981", "#e2e8f0", "#f59e0b", "#38bdf8", "#f43f5e"];
+
+    let detected = [];
+    let selectedState = {};
+    let running = false;
+    let mode = "rx";
+    let rxHist = {}, txHist = {};
+    let lastIfaces = [];
+    let configLoaded = false;
+    let updateTimer = null;
+    let hoverIdx = -1;
+    let animPhase = 0;
+
+    function winMin() { tauriWin?.minimize(); }
+    function winMax() { tauriWin?.toggleMaximize(); }
+    function winHide() { tauriWin?.close(); }
+
+    function fmtBytes(b) {
+      b = b || 0;
+      if (b < 1024 * 1024) return (b / 1024).toFixed(0) + " KB";
+      if (b < 1024 ** 3) return (b / (1024 ** 2)).toFixed(1) + " MB";
+      return (b / (1024 ** 3)).toFixed(2) + " GB";
+    }
+    function fmtUp(s) {
+      s = Math.max(0, Math.floor(s || 0));
+      const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+      return h > 0 ? `${h}h ${m}m ${sec}s` : (m > 0 ? `${m}m ${sec}s` : `${sec}s`);
+    }
+    function copyText(txt, el) {
+      navigator.clipboard?.writeText(txt).then(() => {
+        if (!el) return;
+        const old = el.innerHTML;
+        el.textContent = "COPIED";
+        setTimeout(() => { el.innerHTML = old; }, 800);
+      }).catch(() => {});
+    }
+    function copyEndpoint(el) {
+      const p = document.getElementById("portInput").value || 1080;
+      copyText(`127.0.0.1:${p}`, el);
+    }
+    function syncPorts() {
+      const p = document.getElementById("portInput").value || 1080;
+      document.getElementById("chipPort").textContent = p;
+      document.querySelectorAll(".p-port").forEach(e => e.textContent = p);
+      document.getElementById("c-aria").textContent = `aria2c -x 16 -s 16 --all-proxy=http://127.0.0.1:${p} <URL>`;
+      document.getElementById("c-yt").textContent = `yt-dlp --proxy socks5://127.0.0.1:${p} <URL>`;
+    }
+    function setTab(t) {
+      document.getElementById("tEv").classList.toggle("active", t === "ev");
+      document.getElementById("tPr").classList.toggle("active", t === "pr");
+      document.getElementById("dEv").style.display = t === "ev" ? "block" : "none";
+      document.getElementById("dPr").style.display = t === "pr" ? "block" : "none";
+    }
+    function setMode(m) {
+      mode = m;
+      document.getElementById("mRx").classList.toggle("active", m === "rx");
+      document.getElementById("mTx").classList.toggle("active", m === "tx");
+      drawChart(lastIfaces);
+    }
+
+    async function exportCsv() {
+      if (!invoke) return;
+      const csv = await invoke("export_csv");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = "dualnet_telemetry.csv"; a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    async function loadInterfaces() {
+      if (!invoke) return;
+      if (!configLoaded) {
+        try {
+          const cfg = await invoke("get_config");
+          if (cfg.port) { document.getElementById("portInput").value = cfg.port; syncPorts(); }
+          if (cfg.interfaces) {
+            for (const [k, s] of Object.entries(cfg.interfaces)) {
+              selectedState[k] = { enabled: !!s.enabled, weight: s.weight || 1, max_gb: s.max_gb || 0 };
+            }
+          }
+          configLoaded = true;
+        } catch (e) {}
+      }
+
+      detected = await invoke("get_interfaces");
+      document.getElementById("nicCount").textContent = detected.length;
+      for (const d of detected) {
+        if (!selectedState[d.name]) {
+          selectedState[d.name] = { enabled: d.recommended, weight: 1, max_gb: 0 };
+        }
+      }
+      renderNics();
+    }
+
+    function nicBadge(live, st) {
+      if (!running || !st.enabled) return { t: st.enabled ? "READY" : "OFF", bg: "#141720", fg: "#71788a" };
+      if (live.cap_reached) return { t: "CAP HIT", bg: "rgba(245,158,11,0.18)", fg: "#fbbf24" };
+      if (!live.online) return { t: "OFFLINE", bg: "rgba(239,68,68,0.18)", fg: "#f87171" };
+      if (live.cooldown_sec > 0) return { t: `COOL ${live.cooldown_sec}s`, bg: "rgba(245,158,11,0.18)", fg: "#fbbf24" };
+      return { t: "ONLINE", bg: "rgba(16,185,129,0.16)", fg: "#34d399" };
+    }
+
+    function renderNics(liveStats = []) {
+      const map = {};
+      for (const s of liveStats) map[s.name] = s;
+      const list = document.getElementById("nicList");
+      list.innerHTML = "";
+
+      detected.forEach((d, idx) => {
+        const st = selectedState[d.name] || { enabled: false, weight: 1, max_gb: 0 };
+        const live = map[d.name] || { rx_mbps: 0, tx_mbps: 0, active_conns: 0, rx_bytes: 0, tx_bytes: 0, cap_bytes: 0, cap_reached: false, cooldown_sec: 0, online: true, ip: d.ip };
+        const b = nicBadge(live, st);
+
+        const el = document.createElement("div");
+        el.className = "nic " + (st.enabled ? "active " : "") + (d.is_virtual ? "virtual" : "");
+        el.innerHTML = `
+          <div class="nic-top">
+            <div>
+              <div class="nic-name">
+                <span>${d.name}</span>
+                <span class="badge" style="background:${d.is_virtual ? "rgba(245,158,11,0.14)" : "rgba(226,232,240,0.08)"};color:${d.is_virtual ? "#fbbf24" : "#94a3b8"}">${d.is_virtual ? "VIRT" : "PHYS"}</span>
+                <span class="badge" id="b-${idx}" style="background:${b.bg};color:${b.fg}">${b.t}</span>
+              </div>
+              <div class="nic-ip" id="ip-${idx}">${live.ip || d.ip}</div>
+            </div>
+            <label class="sw">
+              <input type="checkbox" ${st.enabled ? "checked" : ""} onchange="toggleNic('${d.name}', this.checked)">
+              <span class="sw-track"></span>
+            </label>
+          </div>
+          <div class="nic-stats">
+            <div><div class="ns-k">DOWN</div><div class="ns-v" id="rx-${idx}">${live.rx_mbps.toFixed(1)} M</div></div>
+            <div><div class="ns-k">UP</div><div class="ns-v" id="tx-${idx}">${live.tx_mbps.toFixed(1)} M</div></div>
+            <div><div class="ns-k">CONN / RX</div><div class="ns-v" id="cd-${idx}">${live.active_conns} / ${fmtBytes(live.rx_bytes)}</div></div>
+          </div>
+          <div class="cap-bar ${live.cap_bytes > 0 ? "show" : ""}" id="cb-${idx}"><div class="cap-fill" id="cf-${idx}"></div></div>
+          <div class="nic-ctrl">
+            <span>W:<strong id="wv-${idx}" style="color:var(--text)">${st.weight}x</strong></span>
+            <input type="range" min="1" max="5" value="${st.weight}" oninput="setW('${d.name}', ${idx}, this.value)">
+            <span>GB:</span>
+            <input class="cap-in" type="number" min="0" step="0.5" value="${st.max_gb || 0}" onchange="setC('${d.name}', this.value)">
+            <button class="btn-flat" style="padding:2px 7px;font-size:10px;" onclick="probe('${d.ip}', ${idx})">Ping</button>
+          </div>
+          <div class="probe-out" id="pr-${idx}"></div>
+        `;
+        list.appendChild(el);
+      });
+    }
+
+    function toggleNic(name, checked) {
+      if (selectedState[name]) selectedState[name].enabled = checked;
+      renderNics(lastIfaces);
+      pushUpdate();
+    }
+    function setW(name, idx, v) {
+      if (selectedState[name]) selectedState[name].weight = parseInt(v, 10);
+      const e = document.getElementById("wv-" + idx);
+      if (e) e.textContent = v + "x";
+      pushUpdate();
+    }
+    function setC(name, v) {
+      if (selectedState[name]) selectedState[name].max_gb = Math.max(0, parseFloat(v) || 0);
+      pushUpdate();
+    }
+
+    function pushUpdate() {
+      clearTimeout(updateTimer);
+      updateTimer = setTimeout(async () => {
+        if (!invoke) return;
+        const ifaces = detected.map(d => ({
+          ip: d.ip, name: d.name, label: d.name,
+          enabled: !!selectedState[d.name]?.enabled,
+          weight: selectedState[d.name]?.weight || 1,
+          max_gb: selectedState[d.name]?.max_gb || 0,
+        }));
+        const port = parseInt(document.getElementById("portInput").value, 10) || 1080;
+        await invoke("update_config", { interfaces: ifaces, port, configState: selectedState });
+      }, 200);
+    }
+
+    async function probe(ip, idx) {
+      const el = document.getElementById("pr-" + idx);
+      el.style.color = "var(--muted)";
+      el.textContent = "Probing 3x TCP RTT + public IP...";
+      try {
+        const res = await invoke("test_interface", { ip });
+        if (res.ok) {
+          el.style.color = "var(--emerald)";
+          el.textContent = `${res.latency_ms} ms • jitter ${res.jitter_ms} ms • ${res.public_ip || "N/A"}`;
+        } else {
+          el.style.color = "var(--rose)";
+          el.textContent = res.error || "Probe failed";
+        }
+      } catch (e) {
+        el.style.color = "var(--rose)";
+        el.textContent = "Probe error";
+      }
+    }
+
+    async function toggleProxy() {
+      if (!invoke) return;
+      if (running) {
+        await invoke("stop_proxy");
+        poll();
+        return;
+      }
+      const chosen = detected.filter(d => selectedState[d.name]?.enabled).map(d => ({
+        ip: d.ip, name: d.name, label: d.name, enabled: true,
+        weight: selectedState[d.name].weight, max_gb: selectedState[d.name].max_gb || 0,
+      }));
+      if (chosen.length === 0) return;
+
+      const port = parseInt(document.getElementById("portInput").value, 10) || 1080;
+      syncPorts();
+      try {
+        await invoke("start_proxy", { interfaces: chosen, port, configState: selectedState });
+        rxHist = {}; txHist = {};
+      } catch (err) {
+        alert("Start failed: " + err);
+      }
+      poll();
+    }
+
+    function drawPipeline() {
+      const canvas = document.getElementById("pipeCanvas");
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 20) return;
+      const dpr = window.devicePixelRatio || 1;
+      if (canvas.width !== Math.round(rect.width * dpr) || canvas.height !== Math.round(rect.height * dpr)) {
+        canvas.width = Math.round(rect.width * dpr);
+        canvas.height = Math.round(rect.height * dpr);
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const w = rect.width, h = rect.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const leftX = 96, rightX = w - 96, midX = w / 2;
+      const active = lastIfaces.filter(i => i.enabled);
+      const nodes = active.length > 0 ? active : [{ label: "NO ACTIVE UPLINK", rx_mbps: 0, tx_mbps: 0, online: false, cap_reached: false }];
+      const totalRate = nodes.reduce((a, b) => a + b.rx_mbps + b.tx_mbps, 0);
+
+      // Draw links & animated pulses
+      nodes.forEach((n, idx) => {
+        const y = ((idx + 1) / (nodes.length + 1)) * h;
+        const rate = n.rx_mbps + n.tx_mbps;
+        const color = (!running || !n.online || n.cap_reached) ? "#2f3646" : COLORS[idx % COLORS.length];
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = rate > 0.1 ? 2 : 1;
+        ctx.globalAlpha = rate > 0.1 ? 0.85 : 0.35;
+        ctx.beginPath();
+        ctx.moveTo(leftX + 54, h / 2);
+        ctx.bezierCurveTo(leftX + 120, h / 2, midX - 110, y, midX - 66, y);
+        ctx.moveTo(midX + 66, y);
+        ctx.bezierCurveTo(midX + 110, y, rightX - 120, h / 2, rightX - 54, h / 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+
+        if (running && rate > 0.05) {
+          const speed = Math.min(0.05, 0.01 + rate * 0.0005);
+          const t = (animPhase * (1 + idx * 0.15) * (speed * 40)) % 1;
+          const px = (leftX + 54) + (rightX - 54 - (leftX + 54)) * t;
+          const py = t < 0.5 ? h / 2 + (y - h / 2) * (t * 2) : y + (h / 2 - y) * ((t - 0.5) * 2);
+          ctx.fillStyle = color;
+          ctx.beginPath(); ctx.arc(px, py, 3, 0, Math.PI * 2); ctx.fill();
+        }
+
+        // Middle uplink node
+        ctx.fillStyle = "#0b0c10";
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.fillRect(midX - 66, y - 11, 132, 22);
+        ctx.strokeRect(midX - 66, y - 11, 132, 22);
+        ctx.fillStyle = "#f3f4f6";
+        ctx.font = "10px monospace";
+        ctx.textAlign = "center";
+        const pct = totalRate > 0.05 ? ` ${((rate / totalRate) * 100).toFixed(0)}%` : "";
+        ctx.fillText(`${n.label.slice(0, 11)}${pct}`, midX, y + 3);
+      });
+
+      // Left & Right endpoint boxes
+      const drawEnd = (cx, lbl, sub) => {
+        ctx.fillStyle = "#0b0c10";
+        ctx.strokeStyle = running ? "#10b981" : "#2f3646";
+        ctx.fillRect(cx - 54, h / 2 - 15, 108, 30);
+        ctx.strokeRect(cx - 54, h / 2 - 15, 108, 30);
+        ctx.fillStyle = "#f3f4f6";
+        ctx.font = "bold 10px monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(lbl, cx, h / 2 - 2);
+        ctx.fillStyle = "#71788a";
+        ctx.font = "9px monospace";
+        ctx.fillText(sub, cx, h / 2 + 10);
+      };
+      drawEnd(leftX, "CLIENT PROXY", ":" + (document.getElementById("portInput").value || 1080));
+      drawEnd(rightX, "INTERNET", totalRate.toFixed(1) + " Mbps");
+    }
+
+    function drawChart(ifaces) {
+      const canvas = document.getElementById("speedChart");
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
+      const dpr = window.devicePixelRatio || 1;
+      if (canvas.width !== Math.round(rect.width * dpr) || canvas.height !== Math.round(rect.height * dpr)) {
+        canvas.width = Math.round(rect.width * dpr);
+        canvas.height = Math.round(rect.height * dpr);
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const w = rect.width, h = rect.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const store = mode === "tx" ? txHist : rxHist;
+      let maxV = 10;
+      for (const i of ifaces) for (const v of (store[i.name] || [])) if (v > maxV) maxV = v;
+      maxV = Math.ceil(maxV * 1.15);
+
+      const pL = 42, pR = 10, pT = 12, pB = 18;
+      const pW = w - pL - pR, pH = h - pT - pB;
+
+      ctx.strokeStyle = "#141822"; ctx.fillStyle = "#71788a"; ctx.font = "10px monospace"; ctx.textAlign = "left";
+      for (let g = 0; g <= 4; g++) {
+        const y = pT + pH * (1 - g / 4);
+        ctx.beginPath(); ctx.moveTo(pL, y); ctx.lineTo(w - pR, y); ctx.stroke();
+        ctx.fillText(((maxV * g) / 4).toFixed(0) + "M", 4, y + 3);
+      }
+
+      const leg = document.getElementById("chartLegend");
+      leg.innerHTML = "";
+      ifaces.forEach((i, idx) => {
+        const c = COLORS[idx % COLORS.length];
+        const cur = mode === "tx" ? i.tx_mbps : i.rx_mbps;
+        leg.innerHTML += `<span style="color:${c}">■ ${i.label} ${cur.toFixed(1)}M</span>`;
+        const arr = store[i.name] || [];
+        if (arr.length < 2) return;
+        const pts = arr.map((v, k) => ({ x: pL + (pW * k) / 59, y: pT + pH * (1 - v / maxV) }));
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let k = 1; k < pts.length - 1; k++) {
+          ctx.quadraticCurveTo(pts[k].x, pts[k].y, (pts[k].x + pts[k + 1].x) / 2, (pts[k].y + pts[k + 1].y) / 2);
+        }
+        ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+        ctx.strokeStyle = c; ctx.lineWidth = 1.8; ctx.stroke();
+        ctx.lineTo(pts[pts.length - 1].x, pT + pH); ctx.lineTo(pts[0].x, pT + pH); ctx.closePath();
+        const g = ctx.createLinearGradient(0, pT, 0, pT + pH);
+        g.addColorStop(0, c + "28"); g.addColorStop(1, c + "00");
+        ctx.fillStyle = g; ctx.fill();
+        ctx.restore();
+      });
+
+      if (hoverIdx >= 0 && ifaces.length > 0) {
+        const hx = pL + (pW * hoverIdx) / 59;
+        ctx.strokeStyle = "#3f4759"; ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(hx, pT); ctx.lineTo(hx, pT + pH); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    const sc = document.getElementById("speedChart");
+    const tip = document.getElementById("chartTip");
+    sc.addEventListener("mousemove", (e) => {
+      const r = sc.getBoundingClientRect(), x = e.clientX - r.left;
+      if (x < 42 || x > r.width - 10 || lastIfaces.length === 0) { hoverIdx = -1; tip.style.display = "none"; return; }
+      hoverIdx = Math.min(59, Math.max(0, Math.round(((x - 42) / (r.width - 52)) * 59)));
+      const store = mode === "tx" ? txHist : rxHist;
+      tip.innerHTML = `<div style="color:var(--muted)">t-${59 - hoverIdx}s</div>` + lastIfaces.map((i, idx) =>
+        `<div style="color:${COLORS[idx % COLORS.length]}">${i.label}: ${((store[i.name] || [])[hoverIdx] || 0).toFixed(2)} Mbps</div>`
+      ).join("");
+      tip.style.display = "block";
+      tip.style.left = Math.min(r.width - 140, Math.max(10, x + 10)) + "px";
+      tip.style.top = "10px";
+      drawChart(lastIfaces);
+    });
+    sc.addEventListener("mouseleave", () => { hoverIdx = -1; tip.style.display = "none"; drawChart(lastIfaces); });
+
+    async function poll() {
+      if (!invoke) return;
+      try {
+        const st = await invoke("get_status");
+        running = st.running;
+        const led = document.getElementById("led");
+        const stTxt = document.getElementById("stateText");
+        const btn = document.getElementById("toggleBtn");
+        if (st.running) {
+          led.classList.add("on"); stTxt.textContent = `ACTIVE :${st.port}`;
+          btn.textContent = "Stop Engine"; btn.className = "btn-halt";
+        } else {
+          led.classList.remove("on"); stTxt.textContent = "STANDBY";
+          btn.textContent = "Start Engine"; btn.className = "btn-go";
+        }
+
+        document.getElementById("kMbs").textContent = st.total_rx_mbs.toFixed(2) + " MB/s";
+        document.getElementById("kMbps").textContent = st.total_rx_mbps.toFixed(2) + " Mbps";
+        document.getElementById("kTx").textContent = st.total_tx_mbps.toFixed(2) + " Mbps";
+        document.getElementById("kConns").textContent = st.total_active_conns;
+        document.getElementById("kUp").textContent = "Uptime " + fmtUp(st.uptime_sec);
+
+        lastIfaces = st.interfaces || [];
+        let totRx = 0, totF = 0;
+        const map = {};
+        for (const i of lastIfaces) {
+          totRx += i.rx_bytes; totF += i.failures; map[i.name] = i;
+          if (!rxHist[i.name]) rxHist[i.name] = new Array(60).fill(0);
+          if (!txHist[i.name]) txHist[i.name] = new Array(60).fill(0);
+          rxHist[i.name].push(i.rx_mbps); txHist[i.name].push(i.tx_mbps);
+          if (rxHist[i.name].length > 60) rxHist[i.name].shift();
+          if (txHist[i.name].length > 60) txHist[i.name].shift();
+        }
+        document.getElementById("kVol").textContent = fmtBytes(totRx);
+        document.getElementById("kFails").textContent = `${totF} failures`;
+
+        detected.forEach((d, idx) => {
+          const live = map[d.name];
+          const stI = selectedState[d.name] || { enabled: false };
+          const bEl = document.getElementById("b-" + idx);
+          if (!live) {
+            if (bEl) { const b = nicBadge({}, stI); bEl.textContent = b.t; bEl.style.background = b.bg; bEl.style.color = b.fg; }
+            return;
+          }
+          const rxEl = document.getElementById("rx-" + idx);
+          const txEl = document.getElementById("tx-" + idx);
+          const cdEl = document.getElementById("cd-" + idx);
+          const ipEl = document.getElementById("ip-" + idx);
+          const cb = document.getElementById("cb-" + idx);
+          const cf = document.getElementById("cf-" + idx);
+          if (rxEl) rxEl.textContent = live.rx_mbps.toFixed(1) + " M";
+          if (txEl) txEl.textContent = live.tx_mbps.toFixed(1) + " M";
+          const used = live.rx_bytes + live.tx_bytes;
+          if (cdEl) cdEl.textContent = live.cap_bytes > 0 ? `${live.active_conns} / ${fmtBytes(used)}` : `${live.active_conns} / ${fmtBytes(live.rx_bytes)}`;
+          if (ipEl) ipEl.textContent = live.ip;
+          if (bEl) { const b = nicBadge(live, stI); bEl.textContent = b.t; bEl.style.background = b.bg; bEl.style.color = b.fg; }
+          if (cb && cf) {
+            if (live.cap_bytes > 0) {
+              cb.classList.add("show");
+              const pct = Math.min(100, (used / live.cap_bytes) * 100);
+              cf.style.width = pct.toFixed(1) + "%";
+              cf.style.background = pct >= 100 ? "var(--rose)" : (pct >= 80 ? "var(--amber)" : "var(--emerald)");
+            } else cb.classList.remove("show");
+          }
+        });
+
+        const sum = lastIfaces.filter(i => i.enabled).reduce((a, b) => a + b.rx_mbps + b.tx_mbps, 0);
+        document.getElementById("splitSummary").textContent = running ? (sum > 0.05 ? `${sum.toFixed(1)} Mbps AGGREGATE` : "ACTIVE // IDLE") : "IDLE";
+
+        if (st.events && st.events.length > 0) {
+          document.getElementById("dEv").innerHTML = st.events.slice().reverse().map(e =>
+            `<div class="ev"><span class="ev-t">${e.ts}</span><span class="${e.kind === "warn" ? "ev-w" : "ev-i"}">${e.message}</span></div>`
+          ).join("");
+        }
+
+        drawChart(lastIfaces);
+      } catch (e) {}
+    }
+
+    function loopPipe() {
+      animPhase += 0.016;
+      drawPipeline();
+      requestAnimationFrame(loopPipe);
+    }
+
+    window.addEventListener("resize", () => { drawChart(lastIfaces); drawPipeline(); });
+    loadInterfaces().then(() => {
+      poll();
+      setInterval(poll, 1000);
+      requestAnimationFrame(loopPipe);
+    });
+  </script>
+</body>
+</html>
