@@ -20,6 +20,7 @@ class InterfaceStats:
     name: str = ""
     description: str = ""
     weight: int = 1
+    cap_bytes: int = 0
     online: bool = True
     rx_bytes: int = 0
     tx_bytes: int = 0
@@ -30,6 +31,14 @@ class InterfaceStats:
     active_conns: int = 0
     total_conns: int = 0
     failures: int = 0
+
+    @property
+    def cap_reached(self) -> bool:
+        return self.cap_bytes > 0 and (self.rx_bytes + self.tx_bytes) >= self.cap_bytes
+
+    @property
+    def is_available(self) -> bool:
+        return self.online and bool(self.ip) and not self.cap_reached
 
 
 class ClientUdpProtocol(asyncio.DatagramProtocol):
@@ -50,8 +59,9 @@ class RemoteUdpProtocol(asyncio.DatagramProtocol):
 
 
 class UdpAssociateRelay:
-    def __init__(self, server: "DualNetSocks5Server"):
+    def __init__(self, server: "DualNetSocks5Server", max_peer_entries: int = 2048):
         self.server = server
+        self.max_peer_entries = max(1, max_peer_entries)
         self.client_addr: tuple[str, int] | None = None
         self.client_transport: asyncio.DatagramTransport | None = None
         # Keyed by id(iface) so IP changes on hot-plug keep the same slot
@@ -130,11 +140,14 @@ class UdpAssociateRelay:
     def _send_to_peer(self, dst_ip: str, dst_port: int, payload: bytes):
         peer = (dst_ip, dst_port)
         iface_key = self.peer_iface_map.get(peer)
-        if iface_key is None or iface_key not in self.remote_transports:
+        existing = self.remote_transports.get(iface_key) if iface_key is not None else None
+        if existing is None or not existing[1].is_available:
             candidates = self.server.next_interface_order()
             if not candidates:
                 return
             iface_key = id(candidates[0])
+            if peer not in self.peer_iface_map and len(self.peer_iface_map) >= self.max_peer_entries:
+                self.peer_iface_map.pop(next(iter(self.peer_iface_map)))
             self.peer_iface_map[peer] = iface_key
 
         entry = self.remote_transports.get(iface_key)
@@ -184,7 +197,7 @@ class DualNetSocks5Server:
         self._rr_cursor = 0
 
     def next_interface_order(self) -> list[InterfaceStats]:
-        online_ifaces = [i for i in self.interfaces if i.online and i.ip]
+        online_ifaces = [i for i in self.interfaces if i.is_available]
         if not online_ifaces:
             return []
         if not self._rr_pool:
@@ -192,7 +205,7 @@ class DualNetSocks5Server:
         start_idx = self._rr_pool[self._rr_cursor % len(self._rr_pool)]
         self._rr_cursor += 1
         primary = self.interfaces[start_idx]
-        ordered = [primary] if (primary.online and primary.ip) else []
+        ordered = [primary] if primary.is_available else []
         for iface in online_ifaces:
             if iface is not primary:
                 ordered.append(iface)
@@ -409,16 +422,22 @@ class ProxyController:
         if not interfaces_cfg:
             return {"ok": False, "error": "Select at least one network interface."}
 
-        stats = [
-            InterfaceStats(
-                ip=item["ip"],
-                label=item.get("label") or item.get("name") or item["ip"],
-                name=item.get("name") or item.get("label") or "",
-                description=item.get("description") or "",
-                weight=int(item.get("weight", 1)),
+        stats = []
+        for item in interfaces_cfg:
+            max_gb = float(item.get("max_gb") or 0)
+            cap_bytes = int(item.get("cap_bytes") or 0)
+            if max_gb > 0 and cap_bytes <= 0:
+                cap_bytes = int(max_gb * 1024 * 1024 * 1024)
+            stats.append(
+                InterfaceStats(
+                    ip=item["ip"],
+                    label=item.get("label") or item.get("name") or item["ip"],
+                    name=item.get("name") or item.get("label") or "",
+                    description=item.get("description") or "",
+                    weight=int(item.get("weight", 1)),
+                    cap_bytes=max(0, cap_bytes),
+                )
             )
-            for item in interfaces_cfg
-        ]
 
         ready_ev = threading.Event()
         self.last_error = None
@@ -521,6 +540,8 @@ class ProxyController:
                 "label": iface.label,
                 "online": iface.online,
                 "weight": iface.weight,
+                "cap_bytes": iface.cap_bytes,
+                "cap_reached": iface.cap_reached,
                 "rx_mbps": iface.rx_mbps,
                 "tx_mbps": iface.tx_mbps,
                 "rx_bytes": iface.rx_bytes,

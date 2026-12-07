@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from proxy_engine import DualNetSocks5Server, InterfaceStats
+from proxy_engine import DualNetSocks5Server, InterfaceStats, UdpAssociateRelay
 
 
 class _EchoUdpProtocol(asyncio.DatagramProtocol):
@@ -136,6 +136,58 @@ class TestDualNetSocks5(unittest.IsolatedAsyncioTestCase):
             proxy_srv.close()
             await proxy_srv.wait_closed()
             echo_transport.close()
+
+    async def test_data_cap_skips_exhausted_interface(self):
+        echo_srv = await asyncio.start_server(_handle_tcp_echo, "127.0.0.1", 0)
+        echo_port = echo_srv.sockets[0].getsockname()[1]
+
+        capped = InterfaceStats(ip="127.0.0.1", label="Mobile", name="Mobile", weight=1, cap_bytes=10)
+        backup = InterfaceStats(ip="127.0.0.1", label="Fiber", name="Fiber", weight=1, cap_bytes=0)
+        proxy = DualNetSocks5Server("127.0.0.1", 0, [capped, backup])
+        proxy_srv = await asyncio.start_server(proxy.handle_client, "127.0.0.1", 0)
+        proxy_port = proxy_srv.sockets[0].getsockname()[1]
+
+        try:
+            for _ in range(3):
+                reader, writer = await asyncio.open_connection("127.0.0.1", proxy_port)
+                writer.write(b"\x05\x01\x00")
+                await writer.drain()
+                await reader.readexactly(2)
+
+                req = b"\x05\x01\x00\x01" + socket.inet_aton("127.0.0.1") + struct.pack("!H", echo_port)
+                writer.write(req)
+                await writer.drain()
+                await reader.readexactly(10)
+
+                payload = b"0123456789ab"  # 12 bytes (> 10 byte cap)
+                writer.write(payload)
+                await writer.drain()
+                self.assertEqual(await reader.readexactly(len(payload)), payload)
+                writer.close()
+                await writer.wait_closed()
+
+            self.assertTrue(capped.cap_reached)
+            self.assertEqual(capped.total_conns, 1)
+            self.assertEqual(backup.total_conns, 2)
+        finally:
+            proxy_srv.close()
+            await proxy_srv.wait_closed()
+            echo_srv.close()
+            await echo_srv.wait_closed()
+
+    async def test_udp_peer_map_pruning(self):
+        iface = InterfaceStats(ip="127.0.0.1", label="Primary", name="Primary", weight=1)
+        proxy = DualNetSocks5Server("127.0.0.1", 0, [iface])
+        relay = UdpAssociateRelay(proxy, max_peer_entries=3)
+        await relay.start()
+        try:
+            for port in range(40001, 40006):
+                relay._send_to_peer("127.0.0.1", port, b"hi")
+            self.assertEqual(len(relay.peer_iface_map), 3)
+            self.assertNotIn(("127.0.0.1", 40001), relay.peer_iface_map)
+            self.assertIn(("127.0.0.1", 40005), relay.peer_iface_map)
+        finally:
+            relay.close()
 
 
 if __name__ == "__main__":
