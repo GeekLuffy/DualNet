@@ -990,8 +990,8 @@
       const isTun = routeMode === "tun";
       const chip = document.getElementById("endpointChip");
       const pin = document.getElementById("portInput");
-      if (chip) chip.style.opacity = isTun ? "0.45" : "1";
-      if (pin) pin.style.opacity = isTun ? "0.45" : "1";
+      if (chip) chip.style.display = isTun ? "none" : "";
+      if (pin) pin.style.display = isTun ? "none" : "";
     }
 
     function renderAutoBtn() {
@@ -1147,9 +1147,9 @@
         ctx.globalAlpha = rate > 0.1 ? 0.85 : 0.35;
         ctx.beginPath();
         ctx.moveTo(leftX + 54, h / 2);
-        ctx.bezierCurveTo(leftX + 120, h / 2, midX - 110, y, midX - 66, y);
-        ctx.moveTo(midX + 66, y);
-        ctx.bezierCurveTo(midX + 110, y, rightX - 120, h / 2, rightX - 54, h / 2);
+        ctx.bezierCurveTo(leftX + 120, h / 2, midX - 120, y, midX - 92, y);
+        ctx.moveTo(midX + 92, y);
+        ctx.bezierCurveTo(midX + 120, y, rightX - 120, h / 2, rightX - 54, h / 2);
         ctx.stroke();
         ctx.globalAlpha = 1;
 
@@ -1164,17 +1164,20 @@
           }
         }
 
-        // Middle uplink node
+        // Two-line middle uplink node
         ctx.fillStyle = surfCol;
         ctx.strokeStyle = color;
         ctx.lineWidth = 1;
-        ctx.fillRect(midX - 78, y - 11, 156, 22);
-        ctx.strokeRect(midX - 78, y - 11, 156, 22);
-        ctx.fillStyle = textCol;
-        ctx.font = "10px monospace";
+        ctx.fillRect(midX - 92, y - 14, 184, 28);
+        ctx.strokeRect(midX - 92, y - 14, 184, 28);
         ctx.textAlign = "center";
+        ctx.fillStyle = textCol;
+        ctx.font = "bold 10px monospace";
+        ctx.fillText(n.label.slice(0, 18), midX, y - 2);
+        ctx.fillStyle = mutedCol;
+        ctx.font = "9px monospace";
         const pct = totalRate > 0.05 ? `${((rate / totalRate) * 100).toFixed(0)}%` : "0%";
-        ctx.fillText(`${n.label.slice(0, 10)} ${pct} (${rate.toFixed(1)}M)`, midX, y + 3);
+        ctx.fillText(`${pct} · ${rate.toFixed(1)} Mbps`, midX, y + 10);
       });
 
       // Left & Right endpoint boxes
@@ -1212,9 +1215,9 @@
       ctx.clearRect(0, 0, w, h);
 
       const store = mode === "tx" ? txHist : rxHist;
-      let maxV = 2;
+      let maxV = 0.5;
       for (const i of ifaces) for (const v of (store[i.name] || [])) if (v > maxV) maxV = v;
-      maxV = Math.max(2, Math.ceil(maxV * 1.15));
+      maxV = maxV <= 0.85 ? 1 : (maxV <= 2 ? Math.ceil(maxV * 2) / 2 : Math.ceil(maxV * 1.15));
 
       const pL = 42, pR = 10, pT = 12, pB = 18;
       const pW = w - pL - pR, pH = h - pT - pB;
@@ -1343,7 +1346,11 @@
             ? `${fmtBytes(used)} / ${fmtBytes(live.cap_bytes)}`
             : `${live.active_conns} / ${fmtBytes(live.rx_bytes)}`;
           if (ipEl) ipEl.textContent = maskIp(live.ip);
-          if (bEl) { const b = nicBadge(live, stI); bEl.textContent = b.t; bEl.style.background = b.bg; bEl.style.color = b.fg; }
+          if (bEl) {
+            const b = nicBadge(live, stI);
+            bEl.textContent = b.t; bEl.style.background = b.bg; bEl.style.color = b.fg;
+            bEl.title = live.failover ? "Health check failed — traffic routed to healthy links" : "";
+          }
           if (cb && cf) {
             if (live.cap_bytes > 0) {
               cb.classList.add("show");
@@ -1352,11 +1359,15 @@
               cf.style.background = pct >= 100 ? "var(--rose)" : (pct >= 80 ? "var(--amber)" : "var(--emerald)");
             } else cb.classList.remove("show");
           }
-          if (autoWeight && live.weight) {
-            const wv = document.getElementById("wv-" + idx);
-            const wr = document.getElementById("wr-" + idx);
+          const wv = document.getElementById("wv-" + idx);
+          const wr = document.getElementById("wr-" + idx);
+          if (live.failover) {
+            if (wv) wv.textContent = "0x";
+          } else if (autoWeight && live.weight) {
             if (wv) wv.textContent = live.weight + "x";
             if (wr) wr.value = live.weight;
+          } else if (wv && stI.weight) {
+            wv.textContent = stI.weight + "x";
           }
         });
 
