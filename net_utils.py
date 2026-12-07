@@ -129,6 +129,63 @@ def _detect_windows_interfaces() -> list[DetectedInterface]:
         return []
 
 
+def parse_linux_ip_json(raw: str) -> list[DetectedInterface]:
+    """Parse `ip -j -4 addr show` JSON output into DetectedInterface list."""
+    if not raw.strip():
+        return []
+    data = json.loads(raw)
+    interfaces: list[DetectedInterface] = []
+    for entry in data:
+        name = str(entry.get("ifname", "unknown"))
+        oper = str(entry.get("operstate", "")).upper()
+        if oper == "DOWN":
+            continue
+        for addr in entry.get("addr_info", []):
+            if addr.get("family") != "inet":
+                continue
+            ip = str(addr.get("local", ""))
+            if not ip or ip == "127.0.0.1":
+                continue
+            interfaces.append(_build_interface(name=name, ip=ip, description=name))
+    interfaces.sort(key=lambda x: (x.is_virtual, x.name.lower()))
+    return interfaces
+
+
+def _detect_linux_interfaces() -> list[DetectedInterface]:
+    try:
+        res = subprocess.run(["ip", "-j", "-4", "addr", "show"], capture_output=True, text=True, timeout=4)
+        return parse_linux_ip_json(res.stdout)
+    except Exception:
+        return []
+
+
+def parse_macos_ifconfig(raw: str) -> list[DetectedInterface]:
+    """Parse macOS `ifconfig` output into DetectedInterface list."""
+    interfaces: list[DetectedInterface] = []
+    current_name = ""
+    is_up = False
+    for line in raw.splitlines():
+        if line and not line[0].isspace() and ":" in line:
+            current_name = line.split(":", 1)[0].strip()
+            is_up = "UP" in line
+        elif current_name and is_up and line.lstrip().startswith("inet "):
+            parts = line.split()
+            if len(parts) >= 2:
+                ip = parts[1]
+                if ip != "127.0.0.1":
+                    interfaces.append(_build_interface(name=current_name, ip=ip, description=current_name))
+    interfaces.sort(key=lambda x: (x.is_virtual, x.name.lower()))
+    return interfaces
+
+
+def _detect_macos_interfaces() -> list[DetectedInterface]:
+    try:
+        res = subprocess.run(["ifconfig"], capture_output=True, text=True, timeout=4)
+        return parse_macos_ifconfig(res.stdout)
+    except Exception:
+        return []
+
+
 def detect_interfaces(use_cache: bool = False) -> list[DetectedInterface]:
     """Detect active IPv4 network adapters on the current OS."""
     global _cached_sig, _cached_interfaces
@@ -141,6 +198,10 @@ def detect_interfaces(use_cache: bool = False) -> list[DetectedInterface]:
             _cached_sig = sig
             _cached_interfaces = list(interfaces)
         return interfaces
+    if sys.platform.startswith("linux"):
+        return _detect_linux_interfaces()
+    if sys.platform == "darwin":
+        return _detect_macos_interfaces()
     return []
 
 
