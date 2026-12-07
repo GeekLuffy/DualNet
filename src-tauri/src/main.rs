@@ -12,7 +12,7 @@ use net::{
     detect_interfaces, run_combined_speed_test, test_interface_connectivity, DetectedInterface,
     ProbeResult, SpeedTestResult,
 };
-use proxy::{InterfaceConfigInput, ProxyController, ProxyStatus};
+use proxy::{InterfaceConfigInput, ProxyController, ProxyStatus, RoutingRule};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -49,7 +49,15 @@ struct SavedConfig {
     sys_proxy: bool,
     #[serde(default)]
     download_dir: Option<String>,
+    #[serde(default = "default_strategy")]
+    strategy: String,
+    #[serde(default)]
+    rules: Vec<RoutingRule>,
     interfaces: HashMap<String, SavedAdapter>,
+}
+
+fn default_strategy() -> String {
+    "combine".to_string()
 }
 
 impl Default for SavedConfig {
@@ -61,6 +69,8 @@ impl Default for SavedConfig {
             tun_mode: false,
             sys_proxy: false,
             download_dir: None,
+            strategy: default_strategy(),
+            rules: Vec::new(),
             interfaces: HashMap::new(),
         }
     }
@@ -115,14 +125,18 @@ async fn start_proxy(
     auto_weight: Option<bool>,
     tun_mode: Option<bool>,
     sys_proxy: Option<bool>,
+    strategy: Option<String>,
+    rules: Option<Vec<RoutingRule>>,
     config_state: Option<HashMap<String, SavedAdapter>>,
 ) -> Result<u16, String> {
     let aw = auto_weight.unwrap_or(false);
     let tm = tun_mode.unwrap_or(false);
     let sp = sys_proxy.unwrap_or(false);
+    let prev = load_config_file(&state.config_path);
+    let strat = strategy.unwrap_or_else(|| prev.strategy.clone());
+    let rule_list = rules.unwrap_or_else(|| prev.rules.clone());
 
     if let Some(map) = &config_state {
-        let prev = load_config_file(&state.config_path);
         save_config_file(
             &state.config_path,
             &SavedConfig {
@@ -132,6 +146,8 @@ async fn start_proxy(
                 tun_mode: tm,
                 sys_proxy: sp,
                 download_dir: prev.download_dir,
+                strategy: strat.clone(),
+                rules: rule_list.clone(),
                 interfaces: map.clone(),
             },
         );
@@ -144,6 +160,8 @@ async fn start_proxy(
         return Ok(port);
     }
 
+    state.controller.set_strategy(&strat);
+    state.controller.set_rules(rule_list);
     let actual_port = state.controller.start(interfaces, port, aw, tm, sp).await?;
     Ok(actual_port)
 }
@@ -161,9 +179,13 @@ fn update_config(
     auto_weight: Option<bool>,
     auto_connect: Option<bool>,
     download_dir: Option<String>,
+    strategy: Option<String>,
+    rules: Option<Vec<RoutingRule>>,
     config_state: Option<HashMap<String, SavedAdapter>>,
 ) -> bool {
     let prev = load_config_file(&state.config_path);
+    let strat = strategy.unwrap_or(prev.strategy);
+    let rule_list = rules.unwrap_or(prev.rules);
     save_config_file(
         &state.config_path,
         &SavedConfig {
@@ -173,9 +195,13 @@ fn update_config(
             tun_mode: prev.tun_mode,
             sys_proxy: prev.sys_proxy,
             download_dir: download_dir.or(prev.download_dir),
+            strategy: strat.clone(),
+            rules: rule_list.clone(),
             interfaces: config_state.unwrap_or(prev.interfaces),
         },
     );
+    state.controller.set_strategy(&strat);
+    state.controller.set_rules(rule_list);
     state.controller.update_config(interfaces, auto_weight)
 }
 
