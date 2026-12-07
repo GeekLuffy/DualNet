@@ -206,6 +206,7 @@
       background: var(--surface); color: var(--text); font-family: var(--mono); font-size: 10px;
     }
     .probe-out { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-top: 6px; min-height: 13px; }
+    .nic-spark { width: 100%; height: 26px; display: block; margin: 6px 0 2px; border-radius: 3px; background: var(--surface); border: 1px solid var(--line); }
 
     /* Right Telemetry Stage */
     .stage {
@@ -644,6 +645,7 @@
       applyTheme();
       drawPipeline();
       drawChart(lastIfaces);
+      drawSparklines();
     }
     applyTheme();
 
@@ -1087,6 +1089,7 @@
             <div><div class="ns-k">UP</div><div class="ns-v" id="tx-${idx}">${live.tx_mbps.toFixed(1)} M</div></div>
             <div><div class="ns-k">CONN / RX</div><div class="ns-v" id="cd-${idx}">${live.active_conns} / ${fmtBytes(live.rx_bytes)}</div></div>
           </div>
+          <canvas id="sp-${idx}" class="nic-spark"></canvas>
           <div class="cap-bar ${live.cap_bytes > 0 ? "show" : ""}" id="cb-${idx}"><div class="cap-fill" id="cf-${idx}"></div></div>
           <div class="nic-ctrl">
             <span title="Traffic share: higher number sends more connections through this link">Share:<strong id="wv-${idx}" style="color:var(--text)">${st.weight}x</strong></span>
@@ -1633,6 +1636,7 @@
         document.getElementById("splitSummary").textContent = running ? (sum > 0.05 ? `${sum.toFixed(1)} Mbps AGGREGATE` : "ACTIVE // IDLE") : "IDLE";
 
         renderSplitBar();
+        drawSparklines();
 
         if (st.events && st.events.length > 0) {
           lastEvents = st.events;
@@ -1698,6 +1702,43 @@
         const pct = (v / total) * 100;
         return `<span style="color:${x.color};margin-left:8px;">● ${x.name} ${pct.toFixed(0)}%</span>`;
       }).join("");
+    }
+
+    function drawSparklines() {
+      const colors = getColors();
+      const store = mode === "tx" ? txHist : rxHist;
+      detected.forEach((d, idx) => {
+        const canvas = document.getElementById("sp-" + idx);
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width < 10 || rect.height < 6) return;
+        const dpr = window.devicePixelRatio || 1;
+        if (canvas.width !== Math.round(rect.width * dpr) || canvas.height !== Math.round(rect.height * dpr)) {
+          canvas.width = Math.round(rect.width * dpr);
+          canvas.height = Math.round(rect.height * dpr);
+        }
+        const ctx = canvas.getContext("2d");
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const w = rect.width, h = rect.height;
+        ctx.clearRect(0, 0, w, h);
+        const arr = store[d.name] || [];
+        if (arr.length < 2) return;
+        let maxV = 0.5;
+        for (const v of arr) if (v > maxV) maxV = v;
+        const c = colors[idx % colors.length];
+        ctx.beginPath();
+        arr.forEach((v, k) => {
+          const x = (w * k) / (arr.length - 1);
+          const y = h - 3 - ((h - 6) * Math.min(1, v / maxV));
+          if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.strokeStyle = c;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath();
+        ctx.fillStyle = c + "22";
+        ctx.fill();
+      });
     }
 
     let logFilter = "all";
