@@ -273,7 +273,6 @@
       </div>
 
       <div class="win-btns">
-        <button id="settingsBtn" class="win-btn" onclick="setPage('settings')" title="Settings">⚙</button>
         <button class="win-btn" onclick="winMin()" title="Minimize">—</button>
         <button class="win-btn" onclick="winMax()" title="Maximize">□</button>
         <button class="win-btn close" onclick="winHide()" title="Minimize to Tray">×</button>
@@ -821,8 +820,8 @@
           <div class="nic-ctrl">
             <span>W:<strong id="wv-${idx}" style="color:var(--text)">${st.weight}x</strong></span>
             <input class="w-range" id="wr-${idx}" type="range" min="1" max="5" value="${st.weight}" ${autoWeight ? "disabled" : ""} oninput="setW('${d.name}', ${idx}, this.value)">
-            <span>GB:</span>
-            <input class="cap-in" type="number" min="0" step="0.5" value="${st.max_gb || 0}" onchange="setC('${d.name}', this.value)">
+            <span title="Data cap in GB (0 = unlimited)">GB:</span>
+            <input class="cap-in" type="number" min="0" step="0.5" value="${st.max_gb || 0}" title="Data cap in GB (0 = unlimited)" onchange="setC('${d.name}', this.value)">
             <button class="btn-flat" style="padding:2px 7px;font-size:10px;" onclick="probe('${d.ip}', ${idx})">Ping</button>
           </div>
           <div class="probe-out" id="pr-${idx}"></div>
@@ -867,6 +866,11 @@
       document.getElementById("mProxy")?.classList.toggle("active", routeMode === "proxy");
       document.getElementById("mSys")?.classList.toggle("active", routeMode === "sys");
       document.getElementById("mTun")?.classList.toggle("active", routeMode === "tun");
+      const isTun = routeMode === "tun";
+      const chip = document.getElementById("endpointChip");
+      const pin = document.getElementById("portInput");
+      if (chip) chip.style.opacity = isTun ? "0.45" : "1";
+      if (pin) pin.style.opacity = isTun ? "0.45" : "1";
     }
 
     function renderAutoBtn() {
@@ -1059,7 +1063,9 @@
         ctx.font = "9px monospace";
         ctx.fillText(sub, cx, h / 2 + 10);
       };
-      drawEnd(leftX, "CLIENT PROXY", ":" + (document.getElementById("portInput").value || 1080));
+      const leftLbl = routeMode === "tun" ? "SYSTEM TUN" : (routeMode === "sys" ? "SYS PROXY" : "CLIENT PROXY");
+      const leftSub = routeMode === "tun" ? "ALL TRAFFIC" : (":" + (document.getElementById("portInput").value || 1080));
+      drawEnd(leftX, leftLbl, leftSub);
       drawEnd(rightX, "INTERNET", totalRate.toFixed(1) + " Mbps");
     }
 
@@ -1089,7 +1095,8 @@
       for (let g = 0; g <= 4; g++) {
         const y = pT + pH * (1 - g / 4);
         ctx.beginPath(); ctx.moveTo(pL, y); ctx.lineTo(w - pR, y); ctx.stroke();
-        ctx.fillText(((maxV * g) / 4).toFixed(0) + "M", 4, y + 3);
+        const val = (maxV * g) / 4;
+        ctx.fillText((maxV < 5 ? val.toFixed(1) : val.toFixed(0)) + "M", 4, y + 3);
       }
 
       const leg = document.getElementById("chartLegend");
