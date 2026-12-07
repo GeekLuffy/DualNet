@@ -1,34 +1,69 @@
-# DualNet
+<div align="center">
+
+<img src="docs/hero.svg" alt="DualNet — Multi-WAN Connection Combiner" width="100%"/>
+
+<br/><br/>
 
 [![CI](https://github.com/GeekLuffy/DualNet/actions/workflows/ci.yml/badge.svg)](https://github.com/GeekLuffy/DualNet/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/GeekLuffy/DualNet?color=10b981)](https://github.com/GeekLuffy/DualNet/releases/latest)
+[![Release](https://img.shields.io/github/v/release/GeekLuffy/DualNet?color=10b981&label=Release)](https://github.com/GeekLuffy/DualNet/releases/latest)
+[![Built with Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-f97316?logo=rust)](src-tauri)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?logo=windows)](https://github.com/GeekLuffy/DualNet/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Zero-VPS, 100% free & open-source multi-WAN connection combiner and multi-segment downloader for Windows.**
+<h3>Combine Wi-Fi, 5G USB Tethering, and Ethernet into one faster, resilient connection — with zero VPS, zero cloud relays, and zero monthly fees.</h3>
 
-DualNet bonds multiple local internet connections—such as home Wi-Fi or Ethernet alongside USB-tethered 4G/5G mobile data—into a single faster, fault-tolerant pipeline right on your PC, with **no paid VPN subscription or remote VPS required**.
+<p>
+  <a href="https://github.com/GeekLuffy/DualNet/releases/latest"><strong>Download v2.1.0</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#how-it-works">How It Works</a>
+  &nbsp;·&nbsp;
+  <a href="#features">Features</a>
+  &nbsp;·&nbsp;
+  <a href="#quick-start">Quick Start</a>
+  &nbsp;·&nbsp;
+  <a href="#building-from-source">Build from Source</a>
+</p>
+
+</div>
 
 ---
 
 ## Why DualNet?
 
-- **Zero-VPS & Private:** All traffic stays local on your own network adapters—no third-party cloud relays or monthly fees.
-- **Native Rust + Tokio Core:** Async TCP/UDP socket balancing using `IP_UNICAST_IF` interface binding, `TCP_NODELAY`, `SO_KEEPALIVE`, and zero-subprocess adapter discovery (`network-interface`).
-- **3 Routing Modes on One Interface:**
-  - **`APP PROXY`** — Local `127.0.0.1:1080` SOCKS5 (TCP + UDP) & HTTP/HTTPS proxy for browsers, qBittorrent, FDM, `aria2c`, and `yt-dlp`.
-  - **`SYSTEM`** — Automatically configures Windows System Proxy for Chrome, Edge, and Windows HTTP apps (safely reverted on stop/exit).
-  - **`ALL APPS (TUN)`** — System-wide Wintun Layer-3 virtual adapter (auto-prompts Windows UAC) to route all PC apps including Telegram, Steam, and desktop clients.
+| Capability | **DualNet** | Paid Bonding VPNs | Basic Proxy Scripts |
+| :--- | :---: | :---: | :---: |
+| **100% Free & Open Source (Zero-VPS)** | ✅ | ❌ Monthly subscription | ✅ |
+| **System-Wide Wintun TUN Mode** | ✅ | ✅ | ❌ |
+| **Smart Strategies (`Combine` / `Sticky` / `Low Ping` / `Backup`)** | ✅ | ✅ | ❌ |
+| **Built-in Multi-Segment Downloader (Pause & Resume)** | ✅ | ❌ | ❌ |
+| **Wildcard Bypass & Pinning Rules + Live Socket Inspector** | ✅ | ✅ | ❌ |
+| **Native Desktop App (~5 MB Installer, Dark & Light UI)** | ✅ | ✅ | ❌ CLI only |
 
 ---
 
-## Key Features
+## How It Works
+
+<div align="center">
+  <img src="docs/pipeline.svg" alt="DualNet Multi-WAN Architecture" width="100%"/>
+</div>
+
+DualNet runs natively in **Rust + Tokio** on your machine and binds outbound sockets directly to each physical adapter via Windows `IP_UNICAST_IF`. You can switch between **3 routing modes** at any time:
+
+- **`ALL APPS (TUN)`** — System-wide Wintun Layer-3 virtual adapter (auto-prompts Windows UAC) to route all PC apps including Telegram, Steam, and desktop clients.
+- **`SYSTEM`** — Automatically configures Windows System Proxy for Chrome, Edge, and Windows HTTP apps (safely reverted on stop or exit).
+- **`APP PROXY`** — Local `127.0.0.1:1080` SOCKS5 (TCP + UDP) & HTTP/HTTPS proxy for qBittorrent, FDM, FoxyProxy, `aria2c`, and `yt-dlp`.
+
+---
+
+## Features
 
 ### Smart Routing Strategies
-Switch strategies live from the **Connections** sidebar:
-- **Combine:** Weighted round-robin (`1x–5x` Share) across all enabled connections for maximum aggregate speed.
-- **Sticky:** Consistently maps each destination host to the same connection—prevents session logouts on banking, auth, and login portals.
-- **Low Ping:** Prefers the connection with the lowest measured RTT latency from live health checks—ideal for voice/video calls and gaming.
-- **Backup:** Uses your highest-share primary connection exclusively and only fails over to secondary links if the primary drops or hits its data cap.
+| Strategy | Best For | Behavior |
+| :--- | :--- | :--- |
+| **Combine** | Downloads, browsing, torrents | Splits connections across enabled uplinks by Share weight (`1x–5x`). |
+| **Sticky** | Banking, auth, login portals | Hashes destination host so the same site always stays on one IP. |
+| **Low Ping** | Voice/video calls, gaming | Routes new connections to whichever uplink has the lowest live RTT. |
+| **Backup** | Saving mobile 5G data | Uses your highest-share primary link exclusively until it fails or hits its cap. |
 
 ### Multi-Segment Turbo Downloader (`Downloads`)
 - **Work-Stealing HTTP Range Splitter:** Paste or drop any direct `http(s)://` file link (`.zip`, `.mkv`, `.iso`, `.exe`, etc.) to split it across Wi-Fi + 5G + Ethernet simultaneously.
@@ -36,29 +71,27 @@ Switch strategies live from the **Connections** sidebar:
 - **Built-in Productivity:** `Enter`-to-download, optional **Clip Watch** for copied archive/installer URLs, custom save folder (`Browse...`), `Retry`, `Remove`, and `Clear Finished`.
 
 ### Live Connections Inspector & Bypass/Pinning Rules (`Live & Rules`)
-- **Live Active Connections:** Real-time view of open sockets and tunnels (`Destination`, assigned `Connection`, `↓ RX / ↑ TX`, and age).
-- **Custom Routing Rules:** Match wildcard domains or IPs (e.g., `*.bank.com`, `192.168.*`, `zoom.us`) to **Pin to Connection**, force **Primary Only (No Split)**, or **Block**.
+- **Live Active Connections:** Real-time table of open sockets and tunnels (`Destination`, assigned `Connection`, `↓ RX / ↑ TX`, and connection age).
+- **Custom Routing Rules:** Match wildcard domains or IPs (`*.bank.com`, `192.168.*`, `zoom.us`) to **Pin to Connection**, force **Primary Only (No Split)**, or **Block**.
 
 ### Auto-Failover & Flagship Telemetry
 - **Auto-Failover Health Loop:** Probes enabled connections every 10 seconds; failed links automatically drop to `0x` (`FAILOVER`) and restore their configured weight once healthy.
-- **Per-Link Data Caps & Cooldown:** Set a GB cap per connection (`0 = unlimited`) and automatically back off flaky adapters.
-- **Dark & Light Themes:** High-contrast Dark and Light themes featuring an animated **Capacity Split** bar, live routing pipeline, per-card **sparklines**, RTT latency pills, 5-second **Combined Speed Test**, CSV telemetry export, and system tray + launch-on-boot support.
+- **Dark & Light Themes:** High-contrast Dark and Light themes featuring an animated **Capacity Split** bar, live routing pipeline, per-card **sparklines**, RTT latency pills, 5-second **Combined Speed Test**, CSV export, and system tray + launch-on-boot support.
 
 ---
 
 ## Quick Start
 
-1. Download the latest installer from [**GitHub Releases**](https://github.com/GeekLuffy/DualNet/releases/latest):
-   - **`DualNet_<ver>_x64-setup.exe`** — Recommended Windows installer
-   - **`DualNet_<ver>_x64_en-US.msi`** — MSI installer
+1. Download the latest release from [**GitHub Releases**](https://github.com/GeekLuffy/DualNet/releases/latest):
+   - **`DualNet_2.1.0_x64-setup.exe`** — Recommended Windows installer (NSIS)
+   - **`DualNet_2.1.0_x64_en-US.msi`** — Windows MSI installer
    - **`DualNet.exe`** — Portable standalone executable
-2. Connect two independent internet links (for example, Wi-Fi/Ethernet + phone via **USB Tethering** or Hotspot).
+2. Connect two independent internet uplinks (for example, Wi-Fi/Ethernet + phone via **USB Tethering** or Hotspot).
 3. Switch both connections **ON** in DualNet, pick **`ALL APPS (TUN)`** (for all apps) or **`SYSTEM`** (for browsers), and click **Start Engine**.
 4. To accelerate a single large file download across all connections, paste its direct URL into the **Downloads** tab.
 
----
-
-## Client Presets (`APP PROXY` Mode)
+<details>
+<summary><strong>Client Presets (APP PROXY Mode — Click to Expand)</strong></summary>
 
 - **qBittorrent:** *Options → Connection → Proxy Server* → Type: `SOCKS5`, Host: `127.0.0.1`, Port: `1080`, check *Use proxy for peer connections* (*TCP* peer protocol recommended).
 - **Free Download Manager (FDM):** *Preferences → Proxy* → Type: `SOCKS5`, Host: `127.0.0.1`, Port: `1080`.
@@ -74,7 +107,10 @@ Switch strategies live from the **Connections** sidebar:
 - **curl:**
   ```bash
   curl --socks5 127.0.0.1:1080 https://example.com
+  curl -x http://127.0.0.1:1080 https://example.com
   ```
+
+</details>
 
 ---
 
@@ -99,6 +135,7 @@ cd src-tauri && cargo tauri build
 
 ```text
 DualNet/
+├── docs/               # Animated SVG hero & architecture graphics
 ├── src-tauri/          # Rust + Tokio proxy engine, Wintun TUN, HTTP Range downloader & Tauri host
 ├── ui/                 # Frameless multi-page Dark/Light desktop UI
 ├── legacy-python/      # Original zero-dependency Python CLI/Web prototype
@@ -107,10 +144,8 @@ DualNet/
 
 ---
 
-## Contributing
+## Contributing & License
 
-Contributions, bug reports, and feature ideas are welcome! Feel free to open an [issue](https://github.com/GeekLuffy/DualNet/issues) or submit a pull request.
-
-## License
+Contributions, bug reports, and feature ideas are welcome—open an [issue](https://github.com/GeekLuffy/DualNet/issues) or submit a pull request.
 
 Released under the [MIT License](LICENSE).
