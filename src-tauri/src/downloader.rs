@@ -224,10 +224,6 @@ impl DownloadManager {
         tasks.iter().find(|t| t.id == id).map(|t| t.url.clone())
     }
 
-    pub fn start(&self, url: String, save_dir: PathBuf, interfaces: Vec<(String, String, u32)>) -> Result<u64, String> {
-        self.start_with_controller(url, save_dir, interfaces, None)
-    }
-
     pub fn start_with_controller(
         &self,
         url: String,
@@ -702,13 +698,14 @@ mod tests {
         let tmp_dir = std::env::temp_dir().join(format!("dualnet_dl_test_{}", std::process::id()));
         let mgr = DownloadManager::new();
         let id = mgr
-            .start(
+            .start_with_controller(
                 format!("http://127.0.0.1:{port}/test_file.bin"),
                 tmp_dir.clone(),
                 vec![
                     ("UplinkA".into(), "127.0.0.1".into(), 1),
                     ("UplinkB".into(), "127.0.0.1".into(), 1),
                 ],
+                None,
             )
             .unwrap();
 
@@ -772,7 +769,7 @@ mod tests {
         let mgr = DownloadManager::new();
         let ifaces = vec![("UplinkA".into(), "127.0.0.1".into(), 1)];
         let id = mgr
-            .start(format!("http://127.0.0.1:{port}/paused.bin"), tmp_dir.clone(), ifaces.clone())
+            .start_with_controller(format!("http://127.0.0.1:{port}/paused.bin"), tmp_dir.clone(), ifaces.clone(), None)
             .unwrap();
 
         for _ in 0..30 {

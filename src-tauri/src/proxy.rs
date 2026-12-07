@@ -512,10 +512,6 @@ impl ServerCore {
         ordered
     }
 
-    pub(crate) async fn open_balanced_connection(&self, targets: &[SocketAddr]) -> Option<(TcpStream, Arc<InterfaceState>)> {
-        self.open_balanced_connection_for(targets, None).await
-    }
-
     pub(crate) async fn open_balanced_connection_for(
         &self,
         targets: &[SocketAddr],
@@ -581,14 +577,6 @@ impl ServerCore {
             }
         }
         None
-    }
-
-    pub(crate) async fn pipe_bidirectional<C, R>(&self, client: C, remote: R, iface: Arc<InterfaceState>)
-    where
-        C: AsyncReadExt + AsyncWriteExt + Unpin,
-        R: AsyncReadExt + AsyncWriteExt + Unpin,
-    {
-        self.pipe_bidirectional_for(client, remote, iface, "tunnel").await;
     }
 
     pub(crate) async fn pipe_bidirectional_for<C, R>(&self, mut client: C, mut remote: R, iface: Arc<InterfaceState>, host: &str)
