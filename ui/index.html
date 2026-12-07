@@ -425,7 +425,8 @@
                 <span>THROUGHPUT TELEMETRY (MBPS)</span>
                 <div style="display:flex;align-items:center;gap:10px;">
                   <div id="chartLegend" style="display:flex;gap:10px;text-transform:none;"></div>
-                  <span id="speedPill" style="display:none;padding:2px 7px;border-radius:3px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.3);color:var(--emerald);font-family:var(--mono);font-size:10px;font-weight:700;"></span>
+                  <span id="peakReadout" style="font-family:var(--mono);font-size:10px;color:var(--muted);">PEAK: 0.0M</span>
+                  <span id="speedPill" onclick="showLastSpeedTest()" style="display:none;cursor:pointer;padding:2px 7px;border-radius:3px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.3);color:var(--emerald);font-family:var(--mono);font-size:10px;font-weight:700;"></span>
                   <button id="speedTestBtn" class="btn-flat" style="padding:2px 8px;font-size:10px;font-family:var(--mono);" onclick="runSpeedTest()">SPEED TEST (5s)</button>
                   <div class="seg">
                     <button id="mRx" class="active" onclick="setMode('rx')">RX</button>
@@ -460,7 +461,7 @@
                   </div>
                   <div style="display:flex;align-items:center;gap:8px;">
                     <span style="font-family:var(--mono);font-size:11px;color:var(--muted);">SAVE TO:</span>
-                    <input id="dlDir" class="dl-in" type="text" placeholder="Default: ~/Downloads/DualNet" onchange="pushUpdate()" style="padding:4px 8px;font-size:11px;color:var(--muted);" />
+                    <input id="dlDir" class="dl-in" type="text" placeholder="Default: ~/Downloads/DualNet" onchange="syncDlDirLabel();pushUpdate()" style="padding:4px 8px;font-size:11px;color:var(--muted);" />
                     <button class="btn-flat" style="padding:5px 10px;" onclick="pickDlFolder()">Browse...</button>
                   </div>
                 </div>
@@ -589,6 +590,7 @@
     let routeMode = "proxy"; // "proxy" | "sys" | "tun"
     let mode = "rx";
     let rxHist = {}, txHist = {};
+    let peakRx = 0, peakTx = 0;
     let lastIfaces = [];
     let configLoaded = false;
     let updateTimer = null;
@@ -703,12 +705,18 @@
         showToast("Open folder failed: " + e);
       }
     }
+    function syncDlDirLabel() {
+      const val = (document.getElementById("dlDir")?.value || "").trim();
+      const sub = document.getElementById("setDlSub");
+      if (sub) sub.textContent = val || "Default: ~/Downloads/DualNet";
+    }
     async function pickDlFolder() {
       if (!invoke) return;
       try {
         const picked = await invoke("pick_downloads_folder");
         if (picked) {
           document.getElementById("dlDir").value = picked;
+          syncDlDirLabel();
           pushUpdate();
         }
       } catch (e) {
@@ -906,6 +914,8 @@
       mode = m;
       document.getElementById("mRx").classList.toggle("active", m === "rx");
       document.getElementById("mTx").classList.toggle("active", m === "tx");
+      const pk = document.getElementById("peakReadout");
+      if (pk) pk.textContent = `PEAK: ${(mode === "tx" ? peakTx : peakRx).toFixed(1)}M`;
       drawChart(lastIfaces);
     }
 
@@ -927,7 +937,10 @@
           if (cfg.port) { document.getElementById("portInput").value = cfg.port; syncPorts(); }
           autoWeight = !!cfg.auto_weight;
           autoConnect = !!cfg.auto_connect;
-          if (cfg.download_dir) document.getElementById("dlDir").value = cfg.download_dir;
+          if (cfg.download_dir) {
+            document.getElementById("dlDir").value = cfg.download_dir;
+            syncDlDirLabel();
+          }
           routeMode = cfg.tun_mode ? "tun" : (cfg.sys_proxy ? "sys" : "proxy");
           renderRouteMode();
           renderAutoBtn();
@@ -1125,6 +1138,24 @@
       });
     }
 
+    let lastSpeedSummary = "";
+    function applySpeedPill(totalMbps, summary) {
+      lastSpeedSummary = summary;
+      const pill = document.getElementById("speedPill");
+      if (pill && totalMbps != null) {
+        pill.style.display = "inline-block";
+        pill.textContent = `LAST: ${Number(totalMbps).toFixed(1)} Mbps`;
+        pill.title = summary + " (click to view)";
+      }
+    }
+    function showLastSpeedTest() {
+      if (lastSpeedSummary) showToast(lastSpeedSummary, true);
+    }
+    try {
+      const savedSpd = JSON.parse(localStorage.getItem("dualnet.lastSpeedTest") || "null");
+      if (savedSpd?.summary) applySpeedPill(savedSpd.total_mbps, savedSpd.summary);
+    } catch {}
+
     async function runSpeedTest() {
       if (!invoke) return;
       const chosen = detected
@@ -1141,12 +1172,8 @@
         const res = await invoke("run_speed_test", { interfaces: chosen });
         const parts = res.links.map(l => `${l.label}: ${l.ok ? l.mbps.toFixed(1) + " Mbps" : (l.error || "ERR")}`);
         const summary = `COMBINED ${res.total_mbps.toFixed(1)} Mbps (${res.duration_sec}s) — ` + parts.join(" • ");
-        const pill = document.getElementById("speedPill");
-        if (pill) {
-          pill.style.display = "inline-block";
-          pill.textContent = `LAST: ${res.total_mbps.toFixed(1)} Mbps`;
-          pill.title = summary;
-        }
+        applySpeedPill(res.total_mbps, summary);
+        try { localStorage.setItem("dualnet.lastSpeedTest", JSON.stringify({ total_mbps: res.total_mbps, summary })); } catch {}
         showToast(summary, true);
       } catch (e) {
         showToast("Speed test failed: " + e);
@@ -1159,9 +1186,15 @@
     async function toggleProxy() {
       if (!invoke) return;
       hideToast();
+      const btn = document.getElementById("toggleBtn");
       if (running) {
-        await invoke("stop_proxy");
-        poll();
+        if (btn) { btn.disabled = true; btn.textContent = "Stopping..."; }
+        try {
+          await invoke("stop_proxy");
+        } finally {
+          if (btn) btn.disabled = false;
+          poll();
+        }
         return;
       }
       const chosen = detected.filter(d => selectedState[d.name]?.enabled).map(d => ({
@@ -1175,6 +1208,7 @@
 
       const port = parseInt(document.getElementById("portInput").value, 10) || 1080;
       syncPorts();
+      if (btn) { btn.disabled = true; btn.textContent = "Starting..."; }
       try {
         await invoke("start_proxy", {
           interfaces: chosen,
@@ -1184,9 +1218,11 @@
           sysProxy: routeMode === "sys",
           configState: selectedState,
         });
-        rxHist = {}; txHist = {};
+        rxHist = {}; txHist = {}; peakRx = 0; peakTx = 0;
       } catch (err) {
         showToast("Start failed: " + err);
+      } finally {
+        if (btn) btn.disabled = false;
       }
       poll();
     }
@@ -1395,6 +1431,10 @@
         document.getElementById("kTx").textContent = st.total_tx_mbps.toFixed(2) + " Mbps";
         document.getElementById("kConns").textContent = st.total_active_conns;
         document.getElementById("kUp").textContent = "Uptime " + fmtUp(st.uptime_sec);
+        if (st.total_rx_mbps > peakRx) peakRx = st.total_rx_mbps;
+        if (st.total_tx_mbps > peakTx) peakTx = st.total_tx_mbps;
+        const pk = document.getElementById("peakReadout");
+        if (pk) pk.textContent = `PEAK: ${(mode === "tx" ? peakTx : peakRx).toFixed(1)}M`;
 
         lastIfaces = st.interfaces || [];
         let totRx = 0, totF = 0;
