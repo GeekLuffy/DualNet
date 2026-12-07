@@ -483,13 +483,20 @@
             </section>
 
             <section class="card">
-              <div class="sec-head"><span>CLIENT PRESETS</span></div>
-              <div class="card-body">
+              <div class="sec-head"><span>CLIENT PRESETS &amp; QUICK GUIDE</span></div>
+              <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
                 <div class="presets">
                   <div class="p-item"><div class="p-top"><span>qBittorrent / FDM</span></div><div class="p-cmd">SOCKS5 • 127.0.0.1:<span class="p-port">1080</span> (TCP-only recommended)</div></div>
                   <div class="p-item"><div class="p-top"><span>FoxyProxy</span></div><div class="p-cmd">SOCKS5 / HTTP • 127.0.0.1:<span class="p-port">1080</span> • No Auth</div></div>
                   <div class="p-item"><div class="p-top"><span>aria2c</span><button class="btn-flat" style="padding:1px 6px;font-size:9px;" onclick="copyText(document.getElementById('c-aria').textContent, this)">Copy</button></div><div class="p-cmd" id="c-aria">aria2c -x 16 -s 16 --all-proxy=http://127.0.0.1:1080 &lt;URL&gt;</div></div>
-                  <div class="p-item"><div class="p-top"><span>yt-dlp</span><button class="btn-flat" style="padding:1px 6px;font-size:9px;" onclick="copyText(document.getElementById('c-yt').textContent, this)">Copy</button></div><div class="p-cmd" id="c-yt">yt-dlp --proxy socks5://127.0.0.1:1080 &lt;URL&gt;</div></div>
+                  <div class="p-item"><div class="p-top"><span>yt-dlp (YouTube)</span><button class="btn-flat" style="padding:1px 6px;font-size:9px;" onclick="copyText(document.getElementById('c-yt').textContent, this)">Copy</button></div><div class="p-cmd" id="c-yt">yt-dlp --proxy socks5://127.0.0.1:1080 &lt;URL&gt;</div></div>
+                </div>
+                <div style="border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--muted);">
+                  <div style="font-family:var(--mono);font-size:11px;font-weight:700;color:var(--text);">QUICK GUIDE / FAQ</div>
+                  <div><strong style="color:var(--text);">1. Combining Wi-Fi + 5G:</strong> Plug in your phone via USB and turn on <em>USB Tethering</em> (or connect a second Wi-Fi/Ethernet), then switch both ON in <em>Connections</em>.</div>
+                  <div><strong style="color:var(--text);">2. Which mode to pick?</strong> Use <em>ALL APPS (TUN)</em> for Telegram, Steam &amp; all PC apps (asks for Windows Admin); use <em>SYSTEM</em> for browsers without Admin.</div>
+                  <div><strong style="color:var(--text);">3. Slow single-file download?</strong> Browsers use 1 stream per file. Paste direct file links into the <em>Downloads</em> tab to split them across every connection.</div>
+                  <div><strong style="color:var(--text);">4. What does FAILOVER mean?</strong> That connection lost internet, so DualNet paused it automatically and will restore it once healthy.</div>
                 </div>
               </div>
             </section>
