@@ -1011,6 +1011,12 @@ impl ProxyController {
         }
     }
 
+    pub fn clear_events(&self) {
+        if let Some(core) = self.core.lock().unwrap().as_ref() {
+            core.events.lock().unwrap().clear();
+        }
+    }
+
     pub fn get_status(&self) -> ProxyStatus {
         let mut last = self.last_sample.lock().unwrap();
         let dt = last.elapsed().as_secs_f64().max(0.2);

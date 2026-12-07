@@ -42,9 +42,13 @@ struct SavedConfig {
     #[serde(default)]
     auto_weight: bool,
     #[serde(default)]
+    auto_connect: bool,
+    #[serde(default)]
     tun_mode: bool,
     #[serde(default)]
     sys_proxy: bool,
+    #[serde(default)]
+    download_dir: Option<String>,
     interfaces: HashMap<String, SavedAdapter>,
 }
 
@@ -53,8 +57,10 @@ impl Default for SavedConfig {
         Self {
             port: 1080,
             auto_weight: false,
+            auto_connect: false,
             tun_mode: false,
             sys_proxy: false,
+            download_dir: None,
             interfaces: HashMap::new(),
         }
     }
@@ -88,7 +94,11 @@ fn get_status(state: State<AppState>) -> ProxyStatus {
 
 #[tauri::command]
 fn get_config(state: State<AppState>) -> SavedConfig {
-    load_config_file(&state.config_path)
+    let mut cfg = load_config_file(&state.config_path);
+    if cfg.download_dir.is_none() {
+        cfg.download_dir = Some(default_download_dir().to_string_lossy().to_string());
+    }
+    cfg
 }
 
 #[tauri::command]
@@ -112,13 +122,16 @@ async fn start_proxy(
     let sp = sys_proxy.unwrap_or(false);
 
     if let Some(map) = &config_state {
+        let prev = load_config_file(&state.config_path);
         save_config_file(
             &state.config_path,
             &SavedConfig {
                 port,
                 auto_weight: aw,
+                auto_connect: prev.auto_connect,
                 tun_mode: tm,
                 sys_proxy: sp,
+                download_dir: prev.download_dir,
                 interfaces: map.clone(),
             },
         );
@@ -146,22 +159,29 @@ fn update_config(
     interfaces: Vec<InterfaceConfigInput>,
     port: u16,
     auto_weight: Option<bool>,
+    auto_connect: Option<bool>,
+    download_dir: Option<String>,
     config_state: Option<HashMap<String, SavedAdapter>>,
 ) -> bool {
-    if let Some(map) = config_state {
-        let prev = load_config_file(&state.config_path);
-        save_config_file(
-            &state.config_path,
-            &SavedConfig {
-                port,
-                auto_weight: auto_weight.unwrap_or(prev.auto_weight),
-                tun_mode: prev.tun_mode,
-                sys_proxy: prev.sys_proxy,
-                interfaces: map,
-            },
-        );
-    }
+    let prev = load_config_file(&state.config_path);
+    save_config_file(
+        &state.config_path,
+        &SavedConfig {
+            port,
+            auto_weight: auto_weight.unwrap_or(prev.auto_weight),
+            auto_connect: auto_connect.unwrap_or(prev.auto_connect),
+            tun_mode: prev.tun_mode,
+            sys_proxy: prev.sys_proxy,
+            download_dir: download_dir.or(prev.download_dir),
+            interfaces: config_state.unwrap_or(prev.interfaces),
+        },
+    );
     state.controller.update_config(interfaces, auto_weight)
+}
+
+#[tauri::command]
+fn clear_events(state: State<AppState>) {
+    state.controller.clear_events();
 }
 
 #[tauri::command]
@@ -183,9 +203,47 @@ fn export_csv(state: State<AppState>) -> String {
 fn start_download(
     state: State<AppState>,
     url: String,
+    save_dir: Option<String>,
     interfaces: Vec<(String, String, u32)>,
 ) -> Result<u64, String> {
-    state.downloads.start(url, default_download_dir(), interfaces)
+    let dir = save_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| load_config_file(&state.config_path).download_dir.map(PathBuf::from))
+        .unwrap_or_else(default_download_dir);
+    state.downloads.start(url, dir, interfaces)
+}
+
+#[tauri::command]
+fn open_downloads_folder(state: State<AppState>, save_dir: Option<String>) -> Result<(), String> {
+    let dir = save_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| load_config_file(&state.config_path).download_dir.map(PathBuf::from))
+        .unwrap_or_else(default_download_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -296,10 +354,12 @@ fn main() {
             start_proxy,
             stop_proxy,
             update_config,
+            clear_events,
             test_interface,
             run_speed_test,
             export_csv,
             start_download,
+            open_downloads_folder,
             get_downloads,
             cancel_download,
             get_auto_start_status,
