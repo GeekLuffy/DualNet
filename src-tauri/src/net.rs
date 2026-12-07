@@ -247,3 +247,128 @@ pub async fn test_interface_connectivity(ip_str: String) -> ProbeResult {
         error: None,
     }
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkSpeedSample {
+    pub label: String,
+    pub ip: String,
+    pub mbps: f64,
+    pub mb_downloaded: f64,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SpeedTestResult {
+    pub total_mbps: f64,
+    pub duration_sec: f64,
+    pub links: Vec<LinkSpeedSample>,
+}
+
+pub async fn run_combined_speed_test(interfaces: Vec<(String, String)>) -> SpeedTestResult {
+    let t_start = Instant::now();
+    let target_opt = tokio::task::spawn_blocking(|| {
+        ("speed.cloudflare.com", 80)
+            .to_socket_addrs()
+            .ok()?
+            .find(|a| a.is_ipv4())
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let Some(target) = target_opt else {
+        let links = interfaces
+            .into_iter()
+            .map(|(label, ip)| LinkSpeedSample {
+                label,
+                ip,
+                mbps: 0.0,
+                mb_downloaded: 0.0,
+                ok: false,
+                error: Some("DNS lookup failed for speed.cloudflare.com".into()),
+            })
+            .collect();
+        return SpeedTestResult {
+            total_mbps: 0.0,
+            duration_sec: 0.0,
+            links,
+        };
+    };
+
+    let mut handles = Vec::with_capacity(interfaces.len());
+    for (label, ip_str) in interfaces {
+        handles.push(tokio::spawn(async move {
+            let Ok(local_ip) = ip_str.parse::<IpAddr>() else {
+                return LinkSpeedSample {
+                    label,
+                    ip: ip_str,
+                    mbps: 0.0,
+                    mb_downloaded: 0.0,
+                    ok: false,
+                    error: Some("Invalid IP".into()),
+                };
+            };
+            let t0 = Instant::now();
+            let Ok(mut stream) = connect_bound_tokio(local_ip, target, Duration::from_secs(3)).await else {
+                return LinkSpeedSample {
+                    label,
+                    ip: ip_str,
+                    mbps: 0.0,
+                    mb_downloaded: 0.0,
+                    ok: false,
+                    error: Some("Connect failed".into()),
+                };
+            };
+            let req = b"GET /__down?bytes=30000000 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n";
+            if stream.write_all(req).await.is_err() {
+                return LinkSpeedSample {
+                    label,
+                    ip: ip_str,
+                    mbps: 0.0,
+                    mb_downloaded: 0.0,
+                    ok: false,
+                    error: Some("Write failed".into()),
+                };
+            }
+            let mut total_bytes: u64 = 0;
+            let mut buf = vec![0u8; 131_072];
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(rem, stream.read(&mut buf)).await {
+                    Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                    Ok(Ok(n)) => total_bytes += n as u64,
+                }
+            }
+            let secs = t0.elapsed().as_secs_f64().max(0.1);
+            let mbps = ((total_bytes as f64 * 8.0) / (secs * 1_000_000.0) * 100.0).round() / 100.0;
+            let mb = (total_bytes as f64 / 1_048_576.0 * 100.0).round() / 100.0;
+            LinkSpeedSample {
+                label,
+                ip: ip_str,
+                mbps,
+                mb_downloaded: mb,
+                ok: total_bytes > 0,
+                error: if total_bytes == 0 { Some("No data received".into()) } else { None },
+            }
+        }));
+    }
+
+    let mut links = Vec::new();
+    for h in handles {
+        if let Ok(sample) = h.await {
+            links.push(sample);
+        }
+    }
+    let total_mbps = (links.iter().map(|l| l.mbps).sum::<f64>() * 100.0).round() / 100.0;
+    let duration_sec = (t_start.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+    SpeedTestResult {
+        total_mbps,
+        duration_sec,
+        links,
+    }
+}

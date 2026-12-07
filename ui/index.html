@@ -302,6 +302,7 @@
             <span>THROUGHPUT TELEMETRY (MBPS)</span>
             <div style="display:flex;align-items:center;gap:10px;">
               <div id="chartLegend" style="display:flex;gap:10px;text-transform:none;"></div>
+              <button id="speedTestBtn" class="btn-flat" style="padding:2px 8px;font-size:10px;font-family:var(--mono);" onclick="runSpeedTest()">SPEED TEST (5s)</button>
               <div class="seg">
                 <button id="mRx" class="active" onclick="setMode('rx')">RX</button>
                 <button id="mTx" onclick="setMode('tx')">TX</button>
@@ -516,8 +517,11 @@
       pushUpdate();
     }
 
-    function showToast(msg) {
+    function showToast(msg, isOk = false) {
       const bar = document.getElementById("toastBar");
+      bar.style.background = isOk ? "rgba(16, 185, 129, 0.14)" : "rgba(239, 68, 68, 0.14)";
+      bar.style.borderColor = isOk ? "rgba(16, 185, 129, 0.4)" : "rgba(239, 68, 68, 0.35)";
+      bar.style.color = isOk ? "#6ee7b7" : "#fca5a5";
       document.getElementById("toastMsg").textContent = msg;
       bar.classList.add("show");
     }
@@ -588,6 +592,31 @@
       detected.forEach((d, idx) => {
         if (selectedState[d.name]?.enabled) probe(d.ip, idx);
       });
+    }
+
+    async function runSpeedTest() {
+      if (!invoke) return;
+      const chosen = detected
+        .filter(d => selectedState[d.name]?.enabled)
+        .map(d => [d.name, d.ip]);
+      if (chosen.length === 0) {
+        showToast("Enable at least one network uplink to run a speed test.");
+        return;
+      }
+      const btn = document.getElementById("speedTestBtn");
+      btn.disabled = true;
+      btn.textContent = "TESTING 5s...";
+      try {
+        const res = await invoke("run_speed_test", { interfaces: chosen });
+        const parts = res.links.map(l => `${l.label}: ${l.ok ? l.mbps.toFixed(1) + " Mbps" : (l.error || "ERR")}`);
+        const summary = `COMBINED ${res.total_mbps.toFixed(1)} Mbps (${res.duration_sec}s) — ` + parts.join(" • ");
+        showToast(summary, true);
+      } catch (e) {
+        showToast("Speed test failed: " + e);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "SPEED TEST (5s)";
+      }
     }
 
     async function toggleProxy() {

@@ -5,7 +5,10 @@ mod proxy;
 mod sysproxy;
 mod tun;
 
-use net::{detect_interfaces, test_interface_connectivity, DetectedInterface, ProbeResult};
+use net::{
+    detect_interfaces, run_combined_speed_test, test_interface_connectivity, DetectedInterface,
+    ProbeResult, SpeedTestResult,
+};
 use proxy::{InterfaceConfigInput, ProxyController, ProxyStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -163,6 +166,11 @@ async fn test_interface(ip: String) -> ProbeResult {
 }
 
 #[tauri::command]
+async fn run_speed_test(interfaces: Vec<(String, String)>) -> SpeedTestResult {
+    run_combined_speed_test(interfaces).await
+}
+
+#[tauri::command]
 fn export_csv(state: State<AppState>) -> String {
     state.controller.export_csv()
 }
@@ -250,6 +258,7 @@ fn main() {
             stop_proxy,
             update_config,
             test_interface,
+            run_speed_test,
             export_csv
         ])
         .run(tauri::generate_context!())
