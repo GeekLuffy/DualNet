@@ -1,5 +1,8 @@
 # DualNet
 
+[![CI](https://github.com/GeekLuffy/DualNet/actions/workflows/ci.yml/badge.svg)](https://github.com/GeekLuffy/DualNet/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A zero-dependency, local **SOCKS5 (TCP + UDP) & HTTP/HTTPS** load-balancing proxy and web dashboard. Combines multiple internet connections (such as home Wi-Fi/Ethernet and USB-tethered 4G/5G mobile data) for multi-connection downloads and torrents without a paid VPN or remote VPS.
 
 ## Features
@@ -24,6 +27,7 @@ A zero-dependency, local **SOCKS5 (TCP + UDP) & HTTP/HTTPS** load-balancing prox
 
 - **qBittorrent:** *Options → Connection → Proxy Server* → Type: `SOCKS5`, Host: `127.0.0.1`, Port: `1080`, check *Use proxy for peer connections* (and set *Peer connection protocol* to `TCP` if needed).
 - **Free Download Manager (FDM):** *Preferences → Proxy* → Type: `SOCKS5`, Host: `127.0.0.1`, Port: `1080`.
+- **FoxyProxy (Browser Extension):** *Add Proxy* → Type: `SOCKS5` (or `HTTP`), Hostname: `127.0.0.1`, Port: `1080`.
 - **aria2c (multi-connection HTTP/torrent):**
   ```bash
   aria2c -x 16 -s 16 --all-proxy=http://127.0.0.1:1080 "https://example.com/file.iso"
