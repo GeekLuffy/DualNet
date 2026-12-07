@@ -32,6 +32,8 @@ class InterfaceStats:
     active_conns: int = 0
     total_conns: int = 0
     failures: int = 0
+    consecutive_failures: int = 0
+    cooldown_until: float = 0.0
 
     @property
     def cap_reached(self) -> bool:
@@ -225,18 +227,25 @@ class DualNetSocks5Server:
         self._build_rr_pool()
 
     def next_interface_order(self) -> list[InterfaceStats]:
-        online_ifaces = [i for i in self.interfaces if i.is_available]
-        if not online_ifaces:
+        available = [i for i in self.interfaces if i.is_available]
+        if not available:
             return []
+        now = time.monotonic()
+        healthy = [i for i in available if now >= i.cooldown_until]
+        pool_candidates = healthy if healthy else available
         if not self._rr_pool:
-            return online_ifaces
+            return pool_candidates
         start_idx = self._rr_pool[self._rr_cursor % len(self._rr_pool)]
         self._rr_cursor += 1
         primary = self.interfaces[start_idx]
-        ordered = [primary] if primary.is_available else []
-        for iface in online_ifaces:
+        ordered = [primary] if primary in pool_candidates else []
+        for iface in pool_candidates:
             if iface is not primary:
                 ordered.append(iface)
+        if healthy and len(healthy) < len(available):
+            for iface in available:
+                if iface not in ordered:
+                    ordered.append(iface)
         return ordered
 
     async def refresh_interfaces_loop(self, stop_event: asyncio.Event):
@@ -271,13 +280,22 @@ class DualNetSocks5Server:
                     iface.name = match.name
                     iface.online = True
                     if ip_changed:
+                        iface.consecutive_failures = 0
+                        iface.cooldown_until = 0.0
                         for relay in list(self.udp_relays):
                             await relay.bind_interface_socket(iface)
 
-    async def pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, iface: InterfaceStats, is_rx: bool):
+    async def pipe(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        iface: InterfaceStats,
+        is_rx: bool,
+        idle_timeout: float = 120.0,
+    ):
         try:
             while True:
-                data = await reader.read(65536)
+                data = await asyncio.wait_for(reader.read(262144), timeout=idle_timeout)
                 if not data:
                     break
                 if is_rx:
@@ -286,13 +304,23 @@ class DualNetSocks5Server:
                     iface.tx_bytes += len(data)
                 writer.write(data)
                 await writer.drain()
-        except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, OSError):
+        except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, asyncio.TimeoutError, OSError):
             pass
         finally:
             try:
                 writer.close()
             except Exception:
                 pass
+
+    @staticmethod
+    def _tune_tcp_socket(sock: socket.socket | None):
+        if sock is None:
+            return
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        except OSError:
+            pass
 
     async def connect_via_interface(self, target_host: str, target_port: int, iface: InterfaceStats, timeout: float = 8.0):
         loop = asyncio.get_running_loop()
@@ -303,6 +331,7 @@ class DualNetSocks5Server:
         remote_addr = infos[0][4]
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.setblocking(False)
+        self._tune_tcp_socket(sock)
         try:
             sock.bind((iface.ip, 0))
             await asyncio.wait_for(loop.sock_connect(sock, remote_addr), timeout=timeout)
@@ -328,11 +357,17 @@ class DualNetSocks5Server:
         for iface in self.next_interface_order():
             try:
                 remote_reader, remote_writer = await self.connect_via_interface(target_host, target_port, iface)
+                iface.consecutive_failures = 0
+                iface.cooldown_until = 0.0
                 iface.active_conns += 1
                 iface.total_conns += 1
                 return remote_reader, remote_writer, iface
             except Exception:
                 iface.failures += 1
+                iface.consecutive_failures += 1
+                if iface.consecutive_failures >= 3:
+                    backoff = min(15.0, float(2 ** (iface.consecutive_failures - 2)))
+                    iface.cooldown_until = time.monotonic() + backoff
                 continue
         return None, None, None
 
@@ -340,6 +375,7 @@ class DualNetSocks5Server:
         remote_writer = None
         chosen_iface = None
         udp_relay: UdpAssociateRelay | None = None
+        self._tune_tcp_socket(client_writer.get_extra_info("socket"))
         try:
             first_byte = await asyncio.wait_for(client_reader.readexactly(1), timeout=10.0)
             if first_byte == b"\x05":
