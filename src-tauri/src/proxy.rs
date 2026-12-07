@@ -1105,7 +1105,7 @@ impl ProxyController {
     }
 
     pub fn record_external_rx(&self, ip_str: &str, bytes: u64) {
-        if !self.running.load(Ordering::SeqCst) || self.tun_mode.load(Ordering::SeqCst) {
+        if !self.running.load(Ordering::SeqCst) {
             return;
         }
         if let Some(core) = self.core.lock().unwrap().clone() {
