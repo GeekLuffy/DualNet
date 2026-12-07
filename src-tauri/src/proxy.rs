@@ -214,12 +214,11 @@ async fn probe_uplink_health(ip_str: &str) -> bool {
         return true;
     }
     for target in ["1.1.1.1:443", "8.8.8.8:443"] {
-        let Ok(sock) = tokio::net::TcpSocket::new_v4() else { continue };
-        if sock.bind(SocketAddr::new(ip, 0)).is_err() {
-            continue;
-        }
         if let Ok(addr) = target.parse::<SocketAddr>() {
-            if matches!(tokio::time::timeout(Duration::from_millis(1500), sock.connect(addr)).await, Ok(Ok(_))) {
+            if crate::net::connect_bound_tokio(ip, addr, Duration::from_millis(1500))
+                .await
+                .is_ok()
+            {
                 return true;
             }
         }
@@ -1102,6 +1101,18 @@ impl ProxyController {
     pub fn clear_events(&self) {
         if let Some(core) = self.core.lock().unwrap().as_ref() {
             core.events.lock().unwrap().clear();
+        }
+    }
+
+    pub fn record_external_rx(&self, ip_str: &str, bytes: u64) {
+        if !self.running.load(Ordering::SeqCst) || self.tun_mode.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(core) = self.core.lock().unwrap().clone() {
+            let ifaces = core.interfaces.lock().unwrap();
+            if let Some(iface) = ifaces.iter().find(|i| *i.ip.lock().unwrap() == ip_str) {
+                iface.rx_bytes.fetch_add(bytes, Ordering::Relaxed);
+            }
         }
     }
 

@@ -83,8 +83,10 @@ pub fn detect_interfaces() -> Vec<DetectedInterface> {
             continue;
         }
         let primary_ip = v4_addr.unwrap_or_else(|| v6_addr.clone().unwrap_or_default());
-        let is_virtual = VIRTUAL_KEYWORDS.iter().any(|k| lower.contains(k))
-            || primary_ip.starts_with("198.18.");
+        if lower == "dualnet" || primary_ip.starts_with("198.18.") {
+            continue;
+        }
+        let is_virtual = VIRTUAL_KEYWORDS.iter().any(|k| lower.contains(k));
 
         by_name
             .entry(iface.name.clone())

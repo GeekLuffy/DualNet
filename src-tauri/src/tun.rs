@@ -208,6 +208,11 @@ mod imp {
             &format!("name={ADAPTER_NAME}"),
             "static", "1.1.1.1",
         ]);
+        let _ = run_netsh(&[
+            "interface", "ip", "add", "dns",
+            &format!("name={ADAPTER_NAME}"),
+            "8.8.8.8", "index=2",
+        ]);
 
         let session = Arc::new(
             adapter
@@ -263,11 +268,20 @@ mod imp {
                 tokio::select! {
                     _ = tun_core.shutdown.notified() => break,
                     res = ip_stack.accept() => {
-                        let Ok(stream) = res else { break; };
+                        let stream = match res {
+                            Ok(s) => s,
+                            Err(e) => {
+                                tun_core.record_event("warn", format!("TUN accept error: {e}"));
+                                continue;
+                            }
+                        };
                         let c = tun_core.clone();
                         match stream {
                             IpStackStream::Tcp(tcp) => {
                                 let peer = tcp.peer_addr();
+                                if should_bypass_tun(peer) {
+                                    continue;
+                                }
                                 tokio::spawn(async move {
                                     if let Some((remote, iface)) = c.open_balanced_connection(&[peer]).await {
                                         c.pipe_bidirectional(tcp, remote, iface).await;
@@ -276,6 +290,9 @@ mod imp {
                             }
                             IpStackStream::Udp(mut udp) => {
                                 let peer = udp.peer_addr();
+                                if should_bypass_tun(peer) {
+                                    continue;
+                                }
                                 tokio::spawn(async move {
                                     handle_tun_udp(&mut udp, peer, &c).await;
                                 });
@@ -292,6 +309,21 @@ mod imp {
             _adapter: adapter,
             if_idx,
         })
+    }
+
+    fn should_bypass_tun(addr: SocketAddr) -> bool {
+        let ip = addr.ip();
+        if ip.is_loopback() || ip.is_multicast() || ip.is_unspecified() {
+            return true;
+        }
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_broadcast()
+                    || v4.is_link_local()
+                    || (v4.octets()[0] == 198 && (v4.octets()[1] & 0xfe) == 18)
+            }
+            std::net::IpAddr::V6(_) => false,
+        }
     }
 
     async fn handle_tun_udp(

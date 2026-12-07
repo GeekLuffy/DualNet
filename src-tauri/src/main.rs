@@ -211,7 +211,9 @@ async fn start_download(
         .map(PathBuf::from)
         .or_else(|| load_config_file(&state.config_path).download_dir.map(PathBuf::from))
         .unwrap_or_else(default_download_dir);
-    state.downloads.start(url, dir, interfaces)
+    state
+        .downloads
+        .start_with_controller(url, dir, interfaces, Some(state.controller.clone()))
 }
 
 #[tauri::command]
@@ -316,7 +318,9 @@ async fn retry_download(
         .map(PathBuf::from)
         .or_else(|| load_config_file(&state.config_path).download_dir.map(PathBuf::from))
         .unwrap_or_else(default_download_dir);
-    state.downloads.start(url, dir, interfaces)
+    state
+        .downloads
+        .start_with_controller(url, dir, interfaces, Some(state.controller.clone()))
 }
 
 #[tauri::command]

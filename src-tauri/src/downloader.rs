@@ -1,3 +1,4 @@
+use crate::proxy::ProxyController;
 use futures_util::StreamExt;
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -144,6 +145,16 @@ impl DownloadManager {
     }
 
     pub fn start(&self, url: String, save_dir: PathBuf, interfaces: Vec<(String, String, u32)>) -> Result<u64, String> {
+        self.start_with_controller(url, save_dir, interfaces, None)
+    }
+
+    pub fn start_with_controller(
+        &self,
+        url: String,
+        save_dir: PathBuf,
+        interfaces: Vec<(String, String, u32)>,
+        controller: Option<Arc<ProxyController>>,
+    ) -> Result<u64, String> {
         if url.trim().is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
             return Err("Enter a valid http:// or https:// URL.".into());
         }
@@ -185,7 +196,7 @@ impl DownloadManager {
         self.tasks.lock().unwrap().push(task.clone());
 
         let fut = async move {
-            if let Err(err) = run_download_task(task.clone(), save_dir, interfaces).await {
+            if let Err(err) = run_download_task(task.clone(), save_dir, interfaces, controller).await {
                 if !task.cancelled.load(Ordering::SeqCst) {
                     *task.error.lock().unwrap() = Some(err);
                     *task.status.lock().unwrap() = "error".into();
@@ -220,6 +231,7 @@ async fn run_download_task(
     task: Arc<DownloadTask>,
     save_dir: PathBuf,
     interfaces: Vec<(String, String, u32)>,
+    controller: Option<Arc<ProxyController>>,
 ) -> Result<(), String> {
     let _ = std::fs::create_dir_all(&save_dir);
 
@@ -332,6 +344,9 @@ async fn run_download_task(
             offset += n;
             seg.bytes.fetch_add(n, Ordering::Relaxed);
             task.downloaded_bytes.fetch_add(n, Ordering::Relaxed);
+            if let Some(ctrl) = &controller {
+                ctrl.record_external_rx(&seg.ip, n);
+            }
         }
         *task.status.lock().unwrap() = "done".into();
         return Ok(());
@@ -361,6 +376,7 @@ async fn run_download_task(
             let t = task.clone();
             let s = seg.clone();
             let u = final_url.clone();
+            let ctrl_w = controller.clone();
             worker_handles.push(tokio::spawn(async move {
                 let client = reqwest::Client::builder()
                     .user_agent("DualNet/2.0")
@@ -416,6 +432,9 @@ async fn run_download_task(
                                 offset += n;
                                 s.bytes.fetch_add(n, Ordering::Relaxed);
                                 t.downloaded_bytes.fetch_add(n, Ordering::Relaxed);
+                                if let Some(ctrl) = &ctrl_w {
+                                    ctrl.record_external_rx(&s.ip, n);
+                                }
                             }
                             Err(e) => {
                                 chunk_err = Some(e.to_string());
