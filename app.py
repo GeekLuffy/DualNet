@@ -229,7 +229,8 @@ def main():
     parser.add_argument("--headless", action="store_true", help="Run proxy without web dashboard UI")
     parser.add_argument("--ips", nargs="+", help="Explicit local interface IPs to bind in headless mode")
     parser.add_argument("--tray", action="store_true", help="Run with Windows system tray icon")
-    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
+    parser.add_argument("--browser", action="store_true", help="Open in web browser instead of native desktop window")
+    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser in browser mode")
     args = parser.parse_args()
 
     if args.headless:
@@ -238,13 +239,71 @@ def main():
 
     url = f"http://127.0.0.1:{args.ui_port}"
     server = ThreadingHTTPServer(("127.0.0.1", args.ui_port), DualNetHandler)
+
+    webview_mod = None
+    if not args.browser:
+        try:
+            import webview as _webview
+            webview_mod = _webview
+        except ImportError:
+            webview_mod = None
+
+    use_tray = (args.tray or getattr(sys, "frozen", False) or webview_mod is not None) and sys.platform == "win32"
+
+    if webview_mod is not None:
+        srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        srv_thread.start()
+
+        exiting = False
+        win = webview_mod.create_window(
+            "DualNet — Multi-WAN Load Balancer",
+            url,
+            width=1220,
+            height=800,
+            min_size=(960, 660),
+            background_color="#070a0f",
+        )
+
+        if use_tray:
+            from tray import run_tray
+
+            def on_closing():
+                if not exiting:
+                    win.hide()
+                    return False
+                return True
+
+            def trigger_exit():
+                nonlocal exiting
+                exiting = True
+                try:
+                    win.destroy()
+                except Exception:
+                    pass
+
+            win.events.closing += on_closing
+            threading.Thread(
+                target=run_tray,
+                args=(url,),
+                kwargs={"on_open": win.show, "on_exit": trigger_exit},
+                daemon=True,
+            ).start()
+
+        try:
+            webview_mod.start(gui="edgechromium" if sys.platform == "win32" else None)
+        finally:
+            exiting = True
+            controller.stop()
+            server.shutdown()
+            server.server_close()
+        return
+
     print(f"DualNet Dashboard running at {url}")
     print("Press Ctrl+C to quit.")
 
     if not args.no_browser:
         webbrowser.open(url)
 
-    use_tray = (args.tray or getattr(sys, "frozen", False)) and sys.platform == "win32"
     if use_tray:
         from tray import run_tray
 

@@ -27,10 +27,12 @@ ID_OPEN = 1001
 ID_EXIT = 1002
 
 
-def run_tray(url: str, on_exit=None):
+def run_tray(url: str, on_open=None, on_exit=None):
     """Run a blocking Windows system tray icon loop until Exit is clicked."""
     if sys.platform != "win32":
         return
+
+    open_cb = on_open if on_open is not None else (lambda: webbrowser.open(url))
 
     user32 = ctypes.windll.user32
     shell32 = ctypes.windll.shell32
@@ -82,20 +84,20 @@ def run_tray(url: str, on_exit=None):
         cmd = user32.TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, pt.x, pt.y, 0, hwnd, None)
         user32.DestroyMenu(menu)
         if cmd == ID_OPEN:
-            webbrowser.open(url)
+            open_cb()
         elif cmd == ID_EXIT:
             user32.PostMessageW(hwnd, WM_DESTROY, 0, 0)
 
     def wnd_proc(hwnd, msg, wparam, lparam):
         if msg == WM_TRAYICON:
             if lparam in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
-                webbrowser.open(url)
+                open_cb()
             elif lparam == WM_RBUTTONUP:
                 show_menu(hwnd)
             return 0
         if msg == WM_COMMAND:
             if (wparam & 0xFFFF) == ID_OPEN:
-                webbrowser.open(url)
+                open_cb()
             elif (wparam & 0xFFFF) == ID_EXIT:
                 user32.PostMessageW(hwnd, WM_DESTROY, 0, 0)
             return 0
