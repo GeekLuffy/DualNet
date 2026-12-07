@@ -1,14 +1,14 @@
 <div align="center">
 
-<img src="docs/hero.svg" alt="DualNet — Multi-WAN Connection Combiner" width="100%"/>
+<img src="docs/hero.svg?v=2" alt="DualNet — Multi-WAN Connection Combiner" width="100%"/>
 
 <br/><br/>
 
-[![CI](https://github.com/GeekLuffy/DualNet/actions/workflows/ci.yml/badge.svg)](https://github.com/GeekLuffy/DualNet/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/GeekLuffy/DualNet?color=10b981&label=Release)](https://github.com/GeekLuffy/DualNet/releases/latest)
-[![Built with Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-f97316?logo=rust)](src-tauri)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?logo=windows)](https://github.com/GeekLuffy/DualNet/releases/latest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/GeekLuffy/DualNet/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/GeekLuffy/DualNet/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/GeekLuffy/DualNet?style=for-the-badge&color=10b981&label=Release)](https://github.com/GeekLuffy/DualNet/releases/latest)
+[![Built with Rust](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%20v2-f97316?style=for-the-badge&logo=rust&logoColor=white)](src-tauri)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0ea5e9?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/GeekLuffy/DualNet/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=for-the-badge)](LICENSE)
 
 <h3>Combine Wi-Fi, 5G USB Tethering, and Ethernet into one faster, resilient connection — with zero VPS, zero cloud relays, and zero monthly fees.</h3>
 
@@ -44,7 +44,7 @@
 ## How It Works
 
 <div align="center">
-  <img src="docs/pipeline.svg" alt="DualNet Multi-WAN Architecture" width="100%"/>
+  <img src="docs/pipeline.svg?v=2" alt="DualNet Multi-WAN Architecture" width="100%"/>
 </div>
 
 DualNet runs natively in **Rust + Tokio** on your machine and binds outbound sockets directly to each physical adapter via Windows `IP_UNICAST_IF`. You can switch between **3 routing modes** at any time:
