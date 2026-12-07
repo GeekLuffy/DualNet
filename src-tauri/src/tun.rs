@@ -160,6 +160,8 @@ mod imp {
             .args(["delete", "128.0.0.0", "mask", "128.0.0.0", "if", &idx_s])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
+        let _ = run_netsh(&["interface", "ipv6", "delete", "route", "::/1", &idx_s]);
+        let _ = run_netsh(&["interface", "ipv6", "delete", "route", "8000::/1", &idx_s]);
     }
 
     pub struct TunHandle {
@@ -238,6 +240,21 @@ mod imp {
             let _ = session.shutdown();
             return Err("Failed to configure system routes (Administrator required).".into());
         }
+
+        // IPv6 TUN leak guard: capture ::/1 and 8000::/1 so IPv6 never bypasses DualNet
+        let _ = run_netsh(&[
+            "interface", "ipv6", "set", "address",
+            &format!("interface={idx_s}"),
+            "fd00:198:18::1/64",
+        ]);
+        let _ = run_netsh(&[
+            "interface", "ipv6", "add", "route",
+            "::/1", &idx_s, "fd00:198:18::2", "metric=5",
+        ]);
+        let _ = run_netsh(&[
+            "interface", "ipv6", "add", "route",
+            "8000::/1", &idx_s, "fd00:198:18::2", "metric=5",
+        ]);
 
         let (pkt_tx, pkt_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let rx_sess = session.clone();
@@ -324,7 +341,10 @@ mod imp {
                     || v4.is_link_local()
                     || (v4.octets()[0] == 198 && (v4.octets()[1] & 0xfe) == 18)
             }
-            std::net::IpAddr::V6(_) => false,
+            std::net::IpAddr::V6(v6) => {
+                let s0 = v6.segments()[0];
+                (s0 & 0xffc0) == 0xfe80 || (s0 == 0xfd00 && v6.segments()[1] == 0x0198)
+            }
         }
     }
 
