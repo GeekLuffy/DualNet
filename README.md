@@ -1,28 +1,63 @@
 # DualNet
 
-A zero-dependency, local **TCP + UDP SOCKS5** load-balancing proxy and web dashboard for Windows. Combines multiple internet connections (such as home Wi-Fi/Ethernet and USB-tethered 4G/5G mobile data) for multi-connection downloads and torrents.
+A zero-dependency, local **SOCKS5 (TCP + UDP) & HTTP/HTTPS** load-balancing proxy and web dashboard. Combines multiple internet connections (such as home Wi-Fi/Ethernet and USB-tethered 4G/5G mobile data) for multi-connection downloads and torrents without a paid VPN or remote VPS.
 
 ## Features
 
-- **TCP & UDP SOCKS5 Load Balancing:** Supports both `TCP CONNECT` and `UDP ASSOCIATE` (HTTP/HTTPS, BitTorrent peers, DHT, and `udp://` trackers).
-- **Windows Adapter Auto-Detection:** Automatically discovers physical IPv4 adapters and flags virtual/VPN adapters.
-- **USB Hot-Plug Recovery:** Periodically refreshes adapter IPs and re-binds TCP/UDP sockets if a USB-tethered phone is unplugged and reconnected.
-- **Weighted Routing (`1x–5x`):** Control the connection distribution ratio across active interfaces.
-- **Live Web Dashboard:** Dark-mode UI at `http://127.0.0.1:8787` with real-time Rx/Tx Mbps graphing, active connection counts, `Online` / `Unplugged` status badges, and per-interface link testing.
-- **Zero External Dependencies:** Built purely on Python 3.11+ standard library (`asyncio`, `http.server`, `socket`).
+- **SOCKS5 + HTTP/HTTPS on One Port:** Supports SOCKS5 `TCP CONNECT`, SOCKS5 `UDP ASSOCIATE` (DHT, `udp://` trackers, uTP), HTTP `CONNECT` tunnels, and plain HTTP forwarding on `127.0.0.1:1080`.
+- **Cross-Platform Adapter Detection:** Auto-detects active IPv4 adapters on **Windows** (with a zero-subprocess `iphlpapi` IPv4 change cache), **Linux** (`ip -j -4 addr show`), and **macOS** (`ifconfig`), flagging virtual/VPN adapters automatically.
+- **USB Hot-Plug Recovery:** Automatically detects when a USB-tethered phone disconnects/reconnects with a new IP and re-binds TCP/UDP sockets.
+- **Per-Adapter Data Caps & Live Weights (`1x–5x`):** Set a GB cap per adapter (auto-disables the link when reached) and adjust weights live without restarting the proxy.
+- **Saved Settings:** Persists port, enabled adapters, weights, and caps to `config.json`.
+- **Zero Runtime Dependencies:** Built purely on Python 3.11+ standard library (`asyncio`, `http.server`, `socket`).
 
 ## Quick Start
 
 1. Connect your network interfaces (e.g., Wi-Fi/Ethernet + Phone USB Tethering). Disconnect any conflicting VPN clients.
-2. Run `Start_DualNet.bat` (or `python app.py`).
+2. Run `Start_DualNet.bat` (Windows) or `python app.py`.
 3. Your browser opens `http://127.0.0.1:8787`.
-4. Select the interfaces you want to combine, optionally adjust weights, and click **Start Proxy**.
-5. Point your download manager or torrent client (e.g., qBittorrent, Free Download Manager) to SOCKS5 proxy `127.0.0.1:1080`.
+4. Enable the adapters you want to combine, adjust weights/data caps if needed, and click **Start Proxy**.
+5. Point your app to `127.0.0.1:1080` (SOCKS5 or HTTP).
+
+## App Presets
+
+- **qBittorrent:** *Options → Connection → Proxy Server* → Type: `SOCKS5`, Host: `127.0.0.1`, Port: `1080`, check *Use proxy for peer connections* (and set *Peer connection protocol* to `TCP` if needed).
+- **Free Download Manager (FDM):** *Preferences → Proxy* → Type: `SOCKS5`, Host: `127.0.0.1`, Port: `1080`.
+- **aria2c (multi-connection HTTP/torrent):**
+  ```bash
+  aria2c -x 16 -s 16 --all-proxy=http://127.0.0.1:1080 "https://example.com/file.iso"
+  ```
+- **yt-dlp:**
+  ```bash
+  yt-dlp --proxy socks5://127.0.0.1:1080 "https://example.com/video"
+  ```
+- **curl:**
+  ```bash
+  curl --socks5 127.0.0.1:1080 https://example.com
+  curl -x http://127.0.0.1:1080 https://example.com
+  ```
+
+## Development & Packaging
+
+Run the test suite:
+```bash
+python -m unittest discover -s tests -v
+```
+
+Build a standalone Windows executable (requires `pip install pyinstaller`):
+```bat
+build_exe.bat
+```
 
 ## Project Structure
 
-- `app.py` — Web dashboard server and JSON API (`127.0.0.1:8787`)
-- `proxy_engine.py` — `asyncio` SOCKS5 TCP/UDP load-balancing engine with hot-plug recovery
-- `net_utils.py` — Windows network interface discovery and per-link connectivity testing
+- `app.py` — Web dashboard server, `config.json` persistence, and REST API (`127.0.0.1:8787`)
+- `proxy_engine.py` — `asyncio` SOCKS5 (TCP + UDP) & HTTP/HTTPS load-balancing engine
+- `net_utils.py` — Cross-platform network interface discovery and per-link latency/public-IP tester
 - `static/index.html` — Dark-mode dashboard frontend
-- `Start_DualNet.bat` — One-click Windows launcher
+- `tests/` — `unittest` integration and unit tests
+- `Start_DualNet.bat` / `build_exe.bat` — Windows launcher and PyInstaller build script
+
+## License
+
+[MIT](LICENSE)
