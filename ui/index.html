@@ -156,10 +156,11 @@
     .rail-scroll { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
 
     .nic {
-      background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 11px;
-      box-shadow: var(--card-shadow);
+      background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 11px;
+      box-shadow: var(--card-shadow); transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
     .nic.active { border-color: var(--line-hi); }
+    .nic:hover { border-color: var(--line-hi); }
     .nic.virtual { opacity: 0.55; }
     .nic-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
     .nic-name { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -214,7 +215,7 @@
 
     .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; flex-shrink: 0; }
     .kpi {
-      background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 10px 12px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
       box-shadow: var(--card-shadow);
     }
     .kpi-k { font-family: var(--mono); font-size: 10px; letter-spacing: 0.7px; color: var(--muted); text-transform: uppercase; }
@@ -224,7 +225,7 @@
     /* Signature Live Routing Pipeline */
     .pipeline {
       height: 108px; flex-shrink: 0;
-      background: var(--surface); border: 1px solid var(--line); border-radius: 4px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
       display: flex; flex-direction: column; overflow: hidden; box-shadow: var(--card-shadow);
     }
     .pipeline.collapsed { height: auto; }
@@ -234,7 +235,7 @@
     /* Telemetry Chart */
     .chart-box {
       flex: 1; min-height: 150px;
-      background: var(--surface); border: 1px solid var(--line); border-radius: 4px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
       display: flex; flex-direction: column; overflow: hidden; box-shadow: var(--card-shadow);
     }
     .chart-wrap { flex: 1; min-height: 0; position: relative; padding: 6px 8px 8px; background: var(--bg); }
@@ -252,12 +253,12 @@
     /* Full-Page Panels (Downloads / Logs & Presets / Settings) */
     .panel-wrap { flex: 1; min-width: 0; min-height: 0; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
     .card {
-      background: var(--surface); border: 1px solid var(--line); border-radius: 4px;
+      background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
       display: flex; flex-direction: column; overflow: hidden; min-height: 0; box-shadow: var(--card-shadow);
     }
     .card-body { flex: 1; overflow-y: auto; padding: 12px; }
     .logs-grid { flex: 1; min-height: 0; padding: 12px; display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px; }
-    .set-card { max-width: 560px; width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; box-shadow: var(--card-shadow); }
+    .set-card { max-width: 560px; width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; box-shadow: var(--card-shadow); }
     .set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 14px; border-bottom: 1px solid var(--line); }
     .set-row:last-child { border-bottom: none; }
     .set-lbl { font-size: 13px; font-weight: 600; color: var(--text); }
@@ -1042,15 +1043,20 @@
         const live = map[d.name] || { rx_mbps: 0, tx_mbps: 0, active_conns: 0, rx_bytes: 0, tx_bytes: 0, cap_bytes: 0, cap_reached: false, cooldown_sec: 0, online: true, ip: d.ip };
         const b = nicBadge(live, st);
 
+        const colors = getColors();
+        const dotCol = colors[idx % colors.length];
+        const rttTxt = live.latency_ms ? `${live.latency_ms}ms` : "";
         const el = document.createElement("div");
         el.className = "nic " + (st.enabled ? "active " : "") + (d.is_virtual ? "virtual" : "");
         el.innerHTML = `
           <div class="nic-top">
             <div>
               <div class="nic-name">
+                <span style="width:7px;height:7px;border-radius:50%;background:${st.enabled ? dotCol : "var(--muted)"};display:inline-block;"></span>
                 <span>${d.name}</span>
                 <span class="badge" style="background:${d.is_virtual ? "rgba(245,158,11,0.14)" : "var(--surface-2)"};color:${d.is_virtual ? "var(--amber)" : "var(--muted)"}" title="${d.is_virtual ? "Virtual / VPN adapter" : "Physical network adapter"}">${d.is_virtual ? "VIRTUAL" : "HARDWARE"}</span>
                 <span class="badge" id="b-${idx}" style="background:${b.bg};color:${b.fg}">${b.t}</span>
+                <span class="badge" id="rtt-${idx}" style="display:${rttTxt ? "inline-block" : "none"};background:var(--surface-2);color:var(--muted);">${rttTxt}</span>
               </div>
               <div class="nic-ip" id="ip-${idx}">${maskIp(live.ip || d.ip)}</div>
             </div>
@@ -1578,6 +1584,11 @@
             const b = nicBadge(live, stI);
             bEl.textContent = b.t; bEl.style.background = b.bg; bEl.style.color = b.fg;
             bEl.title = live.failover ? "Health check failed — traffic routed to healthy links" : "";
+          }
+          const rttEl = document.getElementById("rtt-" + idx);
+          if (rttEl) {
+            if (live.latency_ms) { rttEl.style.display = "inline-block"; rttEl.textContent = live.latency_ms + "ms"; }
+            else { rttEl.style.display = "none"; }
           }
           if (cb && cf) {
             if (live.cap_bytes > 0) {
