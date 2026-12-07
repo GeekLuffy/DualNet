@@ -9,7 +9,8 @@ A lightweight, native **Tauri + Rust** desktop application that combines multipl
 
 - **Native Rust + Tokio Core:** Built with `tokio` async sockets (`TCP_NODELAY`, `SO_KEEPALIVE`, 256 KB pipe buffers, 120s idle reaper) and native OS interface discovery (`network-interface`), eliminating background shell polling.
 - **SOCKS5 & HTTP/HTTPS on One Port:** Supports SOCKS5 `TCP CONNECT`, SOCKS5 `UDP ASSOCIATE` (DHT, `udp://` trackers, uTP), HTTP `CONNECT` tunnels, and plain HTTP forwarding on `127.0.0.1:1080`.
-- **Live Routing Pipeline & Telemetry:** Frameless OLED desktop cockpit featuring an animated multi-WAN routing pipeline, HiDPI Rx/Tx throughput charts with crosshair inspection, 3-sample TCP RTT + jitter probing, and one-click CSV telemetry export.
+- **Three Routing Modes (`PROXY` | `SYS PROXY` | `TUN`):** Run as a local `127.0.0.1:1080` proxy, auto-configure Windows System Proxy (safely reverted on stop/exit), or enable System-Wide Wintun `TUN` mode (auto-prompts Windows UAC elevation).
+- **Live Routing Pipeline & 5s Speed Test:** Frameless OLED desktop cockpit featuring an animated multi-WAN routing pipeline, HiDPI Rx/Tx throughput charts with crosshair inspection, a 5-second parallel **Combined Speed Test**, 3-sample TCP RTT + jitter probing, and CSV telemetry export.
 - **Per-Adapter Data Caps & Failure Cooldown:** Set a GB cap per uplink (auto-disables the interface when reached), toggle adapters or adjust weights (`1x–5x`) live without restarting, and automatically back off flaky links.
 - **System Tray & Config Persistence:** Minimizes to the system tray on close and saves port, adapter selection, weights, and caps automatically.
 
