@@ -28,6 +28,8 @@ struct SavedAdapter {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SavedConfig {
     port: u16,
+    #[serde(default)]
+    auto_weight: bool,
     interfaces: HashMap<String, SavedAdapter>,
 }
 
@@ -35,6 +37,7 @@ impl Default for SavedConfig {
     fn default() -> Self {
         Self {
             port: 1080,
+            auto_weight: false,
             interfaces: HashMap::new(),
         }
     }
@@ -76,14 +79,17 @@ async fn start_proxy(
     state: State<'_, AppState>,
     interfaces: Vec<InterfaceConfigInput>,
     port: u16,
+    auto_weight: Option<bool>,
     config_state: Option<HashMap<String, SavedAdapter>>,
 ) -> Result<u16, String> {
-    let actual_port = state.controller.start(interfaces, port).await?;
+    let aw = auto_weight.unwrap_or(false);
+    let actual_port = state.controller.start(interfaces, port, aw).await?;
     if let Some(map) = config_state {
         save_config_file(
             &state.config_path,
             &SavedConfig {
                 port: actual_port,
+                auto_weight: aw,
                 interfaces: map,
             },
         );
@@ -101,12 +107,21 @@ fn update_config(
     state: State<AppState>,
     interfaces: Vec<InterfaceConfigInput>,
     port: u16,
+    auto_weight: Option<bool>,
     config_state: Option<HashMap<String, SavedAdapter>>,
 ) -> bool {
     if let Some(map) = config_state {
-        save_config_file(&state.config_path, &SavedConfig { port, interfaces: map });
+        let prev = load_config_file(&state.config_path);
+        save_config_file(
+            &state.config_path,
+            &SavedConfig {
+                port,
+                auto_weight: auto_weight.unwrap_or(prev.auto_weight),
+                interfaces: map,
+            },
+        );
     }
-    state.controller.update_config(interfaces)
+    state.controller.update_config(interfaces, auto_weight)
 }
 
 #[tauri::command]
