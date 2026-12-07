@@ -189,6 +189,86 @@ class TestDualNetSocks5(unittest.IsolatedAsyncioTestCase):
         finally:
             relay.close()
 
+    async def test_http_connect_tunnel(self):
+        echo_srv = await asyncio.start_server(_handle_tcp_echo, "127.0.0.1", 0)
+        echo_port = echo_srv.sockets[0].getsockname()[1]
+
+        iface_a = InterfaceStats(ip="127.0.0.1", label="Primary", name="Primary", weight=1)
+        iface_b = InterfaceStats(ip="127.0.0.1", label="Secondary", name="Secondary", weight=1)
+        proxy = DualNetSocks5Server("127.0.0.1", 0, [iface_a, iface_b])
+        proxy_srv = await asyncio.start_server(proxy.handle_client, "127.0.0.1", 0)
+        proxy_port = proxy_srv.sockets[0].getsockname()[1]
+
+        try:
+            for i in range(2):
+                reader, writer = await asyncio.open_connection("127.0.0.1", proxy_port)
+                writer.write(
+                    f"CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n\r\n".encode()
+                )
+                await writer.drain()
+                status_line = await reader.readuntil(b"\r\n\r\n")
+                self.assertIn(b"200 Connection Established", status_line)
+
+                payload = f"tunnel-{i}".encode()
+                writer.write(payload)
+                await writer.drain()
+                self.assertEqual(await reader.readexactly(len(payload)), payload)
+                writer.close()
+                await writer.wait_closed()
+
+            self.assertEqual(iface_a.total_conns, 1)
+            self.assertEqual(iface_b.total_conns, 1)
+        finally:
+            proxy_srv.close()
+            await proxy_srv.wait_closed()
+            echo_srv.close()
+            await echo_srv.wait_closed()
+
+    async def test_plain_http_forwarding(self):
+        async def handle_http_origin(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+            try:
+                req = await reader.readuntil(b"\r\n\r\n")
+                self.assertTrue(req.startswith(b"GET /hello?x=1 HTTP/1.1\r\n"))
+                self.assertNotIn(b"Proxy-Connection", req)
+                body = b"hello-dualnet"
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n" + body
+                )
+                await writer.drain()
+            finally:
+                writer.close()
+
+        origin_srv = await asyncio.start_server(handle_http_origin, "127.0.0.1", 0)
+        origin_port = origin_srv.sockets[0].getsockname()[1]
+
+        iface = InterfaceStats(ip="127.0.0.1", label="Primary", name="Primary", weight=1)
+        proxy = DualNetSocks5Server("127.0.0.1", 0, [iface])
+        proxy_srv = await asyncio.start_server(proxy.handle_client, "127.0.0.1", 0)
+        proxy_port = proxy_srv.sockets[0].getsockname()[1]
+
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", proxy_port)
+            writer.write(
+                (
+                    f"GET http://127.0.0.1:{origin_port}/hello?x=1 HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{origin_port}\r\n"
+                    "Proxy-Connection: keep-alive\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode()
+            )
+            await writer.drain()
+            resp = await reader.read()
+            self.assertIn(b"HTTP/1.1 200 OK", resp)
+            self.assertTrue(resp.endswith(b"hello-dualnet"))
+            self.assertEqual(iface.total_conns, 1)
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            proxy_srv.close()
+            await proxy_srv.wait_closed()
+            origin_srv.close()
+            await origin_srv.wait_closed()
+
 
 if __name__ == "__main__":
     unittest.main()
