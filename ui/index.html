@@ -272,6 +272,33 @@
     .p-item { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 9px 11px; }
     .p-top { display: flex; justify-content: space-between; font-weight: 700; font-size: 12px; margin-bottom: 4px; }
     .p-cmd { font-family: var(--mono); font-size: 11px; color: var(--muted); word-break: break-all; user-select: text; }
+
+    /* Downloads Page Polish */
+    .dl-toolbar {
+      display: flex; flex-direction: column; gap: 8px; padding: 11px 12px;
+      background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+    }
+    .dl-in {
+      flex: 1; padding: 7px 10px; border-radius: 4px; border: 1px solid var(--line);
+      background: var(--surface); color: var(--text); font-family: var(--mono); font-size: 12px; user-select: text;
+    }
+    .dl-in:focus { outline: none; border-color: var(--emerald); }
+    .dl-empty {
+      flex: 1; min-height: 160px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+      border: 1px dashed var(--line-hi); border-radius: 6px; padding: 24px; text-align: center;
+      font-family: var(--mono); font-size: 11px; color: var(--muted);
+    }
+    .dl-card {
+      background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+      padding: 11px 13px; font-family: var(--mono); font-size: 11px;
+    }
+    .dl-prog { height: 5px; background: var(--line); border-radius: 3px; overflow: hidden; margin: 7px 0; }
+    .dl-prog > div { height: 100%; border-radius: 3px; transition: width 0.25s; }
+    .dl-segs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+    .dl-seg-pill {
+      padding: 2px 7px; border-radius: 3px; background: var(--surface); border: 1px solid var(--line);
+      font-size: 10px; color: var(--muted);
+    }
   </style>
 </head>
 <body>
@@ -406,15 +433,17 @@
                   <button class="btn-flat" style="padding:2px 8px;font-size:9px;font-family:var(--mono);" onclick="openDlFolder()">Open Folder</button>
                 </div>
               </div>
-              <div id="dDl" class="card-body" style="display:flex;flex-direction:column;gap:8px;">
-                <div style="display:flex;gap:6px;">
-                  <input id="dlUrl" type="text" placeholder="Paste or drop http(s):// file URL to split across all enabled uplinks..." style="flex:1;padding:6px 9px;border-radius:4px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-family:var(--mono);font-size:11px;user-select:text;" />
-                  <button class="btn-go" onclick="startTurboDownload()">Download</button>
-                </div>
-                <div style="display:flex;align-items:center;gap:6px;">
-                  <span style="font-family:var(--mono);font-size:10px;color:var(--muted);">SAVE TO:</span>
-                  <input id="dlDir" type="text" placeholder="Default: ~/Downloads/DualNet" onchange="pushUpdate()" style="flex:1;padding:4px 8px;border-radius:4px;border:1px solid var(--line);background:var(--bg);color:var(--muted);font-family:var(--mono);font-size:10px;user-select:text;" />
-                  <button class="btn-flat" style="padding:4px 9px;font-size:10px;" onclick="pickDlFolder()">Browse...</button>
+              <div id="dDl" class="card-body" style="display:flex;flex-direction:column;gap:10px;">
+                <div class="dl-toolbar">
+                  <div style="display:flex;gap:8px;">
+                    <input id="dlUrl" class="dl-in" type="text" placeholder="Paste or drop direct http(s):// file URL (.zip, .mkv, .iso, .exe)..." />
+                    <button class="btn-go" style="padding:7px 14px;" onclick="startTurboDownload()">Download</button>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <span style="font-family:var(--mono);font-size:11px;color:var(--muted);">SAVE TO:</span>
+                    <input id="dlDir" class="dl-in" type="text" placeholder="Default: ~/Downloads/DualNet" onchange="pushUpdate()" style="padding:4px 8px;font-size:11px;color:var(--muted);" />
+                    <button class="btn-flat" style="padding:5px 10px;" onclick="pickDlFolder()">Browse...</button>
+                  </div>
                 </div>
                 <div id="dlList" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;"></div>
               </div>
@@ -662,6 +691,11 @@
       if (!invoke) return;
       const urlEl = document.getElementById("dlUrl");
       const url = (urlEl.value || "").trim();
+      if (/^https?:\/\/(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\//i.test(url)) {
+        const p = document.getElementById("portInput")?.value || 1080;
+        showToast(`YouTube URLs need yt-dlp — see Logs & Presets: yt-dlp --proxy socks5://127.0.0.1:${p} <URL>`);
+        return;
+      }
       const saveDir = (document.getElementById("dlDir")?.value || "").trim() || null;
       const chosen = detected
         .filter(d => selectedState[d.name]?.enabled)
@@ -679,6 +713,27 @@
       if (!invoke) return;
       await invoke("cancel_download", { id });
       pollDownloads();
+    }
+    async function pauseDl(id) {
+      if (!invoke) return;
+      try {
+        await invoke("pause_download", { id });
+        pollDownloads();
+      } catch (e) {
+        showToast("Pause error: " + e);
+      }
+    }
+    async function resumeDl(id) {
+      if (!invoke) return;
+      const chosen = detected
+        .filter(d => selectedState[d.name]?.enabled)
+        .map(d => [d.name, d.ip, selectedState[d.name]?.weight || 1]);
+      try {
+        await invoke("resume_download", { id, interfaces: chosen });
+        pollDownloads();
+      } catch (e) {
+        showToast("Resume error: " + e);
+      }
     }
     async function removeDl(id) {
       if (!invoke) return;
@@ -752,25 +807,41 @@
         const box = document.getElementById("dlList");
         if (!box) return;
         if (list.length === 0) {
-          box.innerHTML = `<div style="font-family:var(--mono);font-size:10px;color:var(--muted);">Files save to ~/Downloads/DualNet. Multi-segment Range splitting activates automatically across all enabled uplinks.</div>`;
+          const p = document.getElementById("portInput")?.value || 1080;
+          box.innerHTML = `<div class="dl-empty">
+            <div style="font-size:13px;font-weight:700;color:var(--text);">Drop or paste a direct file URL to accelerate across all enabled uplinks</div>
+            <div>Supports HTTP Range multi-segment splitting with Pause &amp; Resume.</div>
+            <div>For YouTube / streaming sites, use <strong>yt-dlp --proxy socks5://127.0.0.1:${p} &lt;URL&gt;</strong> (in Logs &amp; Presets).</div>
+          </div>`;
           return;
         }
         box.innerHTML = list.map(d => {
           const pct = d.total_bytes > 0 ? Math.min(100, (d.downloaded_bytes / d.total_bytes) * 100) : (d.status === "done" ? 100 : 0);
-          const segs = d.segments.map(s => `${s.label}: ${s.mbps.toFixed(1)}M`).join(" • ");
-          const active = d.status === "downloading" || d.status === "probing";
-          const right = active
-            ? `${d.speed_mbps.toFixed(1)} Mbps <button class="btn-flat" style="padding:1px 6px;font-size:9px;margin-left:6px;" onclick="cancelDl(${d.id})">Cancel</button>`
-            : `<span style="color:${d.status === "done" ? "var(--emerald)" : (d.status === "error" ? "var(--rose)" : "var(--amber)")}">${d.status.toUpperCase()}${d.error ? ": " + d.error : ""}</span>`
-              + `<button class="btn-flat" style="padding:1px 6px;font-size:9px;margin-left:6px;" onclick="retryDl(${d.id})">Retry</button>`
-              + `<button class="btn-flat" style="padding:1px 6px;font-size:9px;margin-left:4px;" onclick="removeDl(${d.id})">Remove</button>`;
-          return `<div style="background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:6px 8px;font-family:var(--mono);font-size:10px;">
-            <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
-              <span style="color:var(--text);font-weight:700;">${d.filename}</span>
-              <span>${fmtBytes(d.downloaded_bytes)} / ${d.total_bytes > 0 ? fmtBytes(d.total_bytes) : "?"} (${pct.toFixed(0)}%) &nbsp; ${right}</span>
+          const segs = d.segments.map(s => `<span class="dl-seg-pill">${s.label}: <strong style="color:var(--text)">${s.mbps.toFixed(1)}M</strong></span>`).join("");
+          const barCol = d.status === "paused" ? "var(--amber)" : (d.status === "error" ? "var(--rose)" : "var(--emerald)");
+          let actions = "";
+          if (d.status === "downloading" || d.status === "probing") {
+            actions = `<strong style="color:var(--emerald)">${d.speed_mbps.toFixed(1)} Mbps</strong>`
+              + `<button class="btn-flat" style="padding:2px 8px;font-size:10px;margin-left:8px;" onclick="pauseDl(${d.id})">Pause</button>`
+              + `<button class="btn-flat" style="padding:2px 8px;font-size:10px;margin-left:4px;" onclick="cancelDl(${d.id})">Cancel</button>`;
+          } else if (d.status === "paused") {
+            actions = `<span style="color:var(--amber);font-weight:700;">PAUSED</span>`
+              + `<button class="btn-go" style="padding:2px 9px;font-size:10px;margin-left:8px;" onclick="resumeDl(${d.id})">Resume</button>`
+              + `<button class="btn-flat" style="padding:2px 8px;font-size:10px;margin-left:4px;" onclick="cancelDl(${d.id})">Cancel</button>`
+              + `<button class="btn-flat" style="padding:2px 8px;font-size:10px;margin-left:4px;" onclick="removeDl(${d.id})">Remove</button>`;
+          } else {
+            const col = d.status === "done" ? "var(--emerald)" : (d.status === "error" ? "var(--rose)" : "var(--amber)");
+            actions = `<span style="color:${col};font-weight:700;">${d.status.toUpperCase()}${d.error ? ": " + d.error : ""}</span>`
+              + `<button class="btn-flat" style="padding:2px 8px;font-size:10px;margin-left:8px;" onclick="retryDl(${d.id})">Retry</button>`
+              + `<button class="btn-flat" style="padding:2px 8px;font-size:10px;margin-left:4px;" onclick="removeDl(${d.id})">Remove</button>`;
+          }
+          return `<div class="dl-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="color:var(--text);font-weight:700;font-size:12px;">${d.filename}</span>
+              <span style="color:var(--muted);">${fmtBytes(d.downloaded_bytes)} / ${d.total_bytes > 0 ? fmtBytes(d.total_bytes) : "?"} (${pct.toFixed(0)}%) &nbsp; ${actions}</span>
             </div>
-            <div style="height:2px;background:var(--line);margin-bottom:4px;"><div style="height:100%;width:${pct.toFixed(1)}%;background:var(--emerald);"></div></div>
-            <div style="color:var(--muted);">${segs}</div>
+            <div class="dl-prog"><div style="width:${pct.toFixed(1)}%;background:${barCol};"></div></div>
+            <div class="dl-segs">${segs}</div>
           </div>`;
         }).join("");
       } catch (e) {}
