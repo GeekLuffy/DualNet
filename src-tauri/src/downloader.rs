@@ -130,6 +130,19 @@ impl DownloadManager {
         }
     }
 
+    pub fn remove(&self, id: u64) {
+        let mut tasks = self.tasks.lock().unwrap();
+        if let Some(t) = tasks.iter().find(|t| t.id == id) {
+            t.cancelled.store(true, Ordering::SeqCst);
+        }
+        tasks.retain(|t| t.id != id);
+    }
+
+    pub fn url_for(&self, id: u64) -> Option<String> {
+        let tasks = self.tasks.lock().unwrap();
+        tasks.iter().find(|t| t.id == id).map(|t| t.url.clone())
+    }
+
     pub fn start(&self, url: String, save_dir: PathBuf, interfaces: Vec<(String, String, u32)>) -> Result<u64, String> {
         if url.trim().is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
             return Err("Enter a valid http:// or https:// URL.".into());

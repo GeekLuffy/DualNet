@@ -295,6 +295,31 @@ fn cancel_download(state: State<AppState>, id: u64) {
 }
 
 #[tauri::command]
+fn remove_download(state: State<AppState>, id: u64) {
+    state.downloads.remove(id);
+}
+
+#[tauri::command]
+fn retry_download(
+    state: State<AppState>,
+    id: u64,
+    save_dir: Option<String>,
+    interfaces: Vec<(String, String, u32)>,
+) -> Result<u64, String> {
+    let url = state
+        .downloads
+        .url_for(id)
+        .ok_or_else(|| "Download entry not found.".to_string())?;
+    state.downloads.remove(id);
+    let dir = save_dir
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| load_config_file(&state.config_path).download_dir.map(PathBuf::from))
+        .unwrap_or_else(default_download_dir);
+    state.downloads.start(url, dir, interfaces)
+}
+
+#[tauri::command]
 fn get_auto_start_status() -> bool {
     sysproxy::get_auto_start()
 }
@@ -401,6 +426,8 @@ fn main() {
             pick_downloads_folder,
             get_downloads,
             cancel_download,
+            remove_download,
+            retry_download,
             get_auto_start_status,
             set_auto_start_status
         ])
