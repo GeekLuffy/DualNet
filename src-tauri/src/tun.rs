@@ -627,4 +627,26 @@ mod tests {
         assert_eq!(name, "example.com");
         assert_eq!(ips, vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]);
     }
+
+    #[test]
+    fn parse_dns_response_ips_handles_aaaa_and_malformed() {
+        assert!(should_bypass_tun("[fe80::1]:5353".parse().unwrap()));
+        assert!(parse_dns_response_ips(&[0u8; 4]).is_none());
+        // Query packet (QR = 0) should return None
+        let mut query = vec![0u8; 24];
+        query[5] = 1;
+        assert!(parse_dns_response_ips(&query).is_none());
+
+        // Minimal AAAA response for "v6.test" -> 2606:4700:4700::1111
+        let mut pkt = vec![
+            0xab, 0xcd, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+            2, b'v', b'6', 4, b't', b'e', b's', b't', 0,
+            0x00, 0x1c, 0x00, 0x01,
+            0xC0, 0x0C, 0x00, 0x1C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x10,
+        ];
+        pkt.extend_from_slice(&"2606:4700:4700::1111".parse::<Ipv6Addr>().unwrap().octets());
+        let (name, ips) = parse_dns_response_ips(&pkt).expect("valid aaaa");
+        assert_eq!(name, "v6.test");
+        assert_eq!(ips, vec![IpAddr::V6("2606:4700:4700::1111".parse().unwrap())]);
+    }
 }
