@@ -645,8 +645,11 @@
                   <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="resetUiDefaults()">Reset</button>
                 </div>
                 <div class="set-row">
-                  <div><div class="set-lbl">About DualNet</div><div class="set-sub">v2.1.0 — Zero-VPS Multi-WAN Load Balancer &amp; Downloader</div></div>
-                  <span style="font-family:var(--mono);font-size:10px;color:var(--emerald);font-weight:700;">v2.1.0</span>
+                  <div><div class="set-lbl">About DualNet</div><div class="set-sub" id="updateStatus">v2.1.0 — Zero-VPS Multi-WAN Load Balancer &amp; Downloader</div></div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span style="font-family:var(--mono);font-size:10px;color:var(--emerald);font-weight:700;">v2.1.0</span>
+                    <button id="checkUpdateBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="checkUpdates(true)">Check Updates</button>
+                  </div>
                 </div>
               </section>
             </div>
@@ -1849,8 +1852,38 @@
       requestAnimationFrame(loopPipe);
     }
 
+    async function checkUpdates(manual) {
+      if (!invoke) return;
+      const btn = document.getElementById("checkUpdateBtn");
+      const sub = document.getElementById("updateStatus");
+      if (btn && manual) { btn.disabled = true; btn.textContent = "Checking..."; }
+      try {
+        const res = await invoke("check_for_updates");
+        if (res.has_update) {
+          if (sub) sub.textContent = `Update available: v${res.latest_version} (current v${res.current_version})`;
+          if (btn) {
+            btn.textContent = `Get v${res.latest_version}`;
+            btn.style.borderColor = "var(--emerald)";
+            btn.style.color = "var(--emerald)";
+            btn.onclick = () => window.open(res.release_url, "_blank");
+          }
+          if (manual) toast(`DualNet v${res.latest_version} available on GitHub`, "ok");
+        } else {
+          if (sub) sub.textContent = `v${res.current_version} — Up to date`;
+          if (btn) btn.textContent = "Up to date";
+          if (manual) toast(`You are on the latest version (v${res.current_version})`, "ok");
+        }
+      } catch (e) {
+        if (manual) toast("Update check failed: " + e, "err");
+        if (btn) btn.textContent = "Check Updates";
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
     window.addEventListener("resize", () => { drawChart(lastIfaces); drawPipeline(); });
     loadInterfaces().then(async () => {
+      setTimeout(() => checkUpdates(false), 3000);
       poll();
       pollDownloads();
       setInterval(() => { poll(); pollDownloads(); }, 1000);
