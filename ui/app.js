@@ -612,6 +612,30 @@ function setDnsPreset(val) {
   showToast("TUN DNS set to " + val, "ok");
 }
 
+function extractRulePattern(rawHost) {
+  const s = (rawHost || "").replace(/^udp:/i, "").trim();
+  const sep = s.indexOf(" · ");
+  if (sep > 0) return s.slice(0, sep).trim();
+  if (s.startsWith("[")) {
+    const end = s.indexOf("]");
+    return end > 1 ? s.slice(1, end) : s;
+  }
+  const colon = s.lastIndexOf(":");
+  return colon > 0 ? s.slice(0, colon) : s;
+}
+
+function quickRule(pattern, action, ifaceName) {
+  if (!pattern) return;
+  if (rules.some(r => r.pattern.toLowerCase() === pattern.toLowerCase() && r.action === action)) {
+    showToast(`Rule already exists for ${pattern}`);
+    return;
+  }
+  rules.push({ pattern, action, target_iface: action === "pin" ? (ifaceName || null) : null });
+  renderRules();
+  pushUpdate();
+  showToast(action === "pin" ? `Pinned ${pattern} to ${ifaceName}` : `Blocked ${pattern}`, "ok");
+}
+
 function addRule() {
   const pat = (document.getElementById("rulePat")?.value || "").trim();
   if (!pat) { showToast("Enter a domain or IP pattern first."); return; }
@@ -920,13 +944,19 @@ function renderLiveConns() {
     lcl.innerHTML = `<div style="font-family:var(--mono);font-size:11px;color:var(--muted);">${q ? "No connections match filter." : "No active connections yet. Start the engine and browse or download to see live routing."}</div>`;
     return;
   }
-  lcl.innerHTML = conns.map(c =>
-    `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 9px;background:var(--bg);border:1px solid var(--line);border-radius:4px;font-family:var(--mono);font-size:11px;">
-      <span style="color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%;">${c.host}</span>
-      <span style="color:var(--emerald);">${c.iface}</span>
-      <span style="color:var(--muted);">↓${fmtBytes(c.rx_bytes)} ↑${fmtBytes(c.tx_bytes)} • ${c.age_sec}s</span>
-    </div>`
-  ).join("");
+  lcl.innerHTML = conns.map(c => {
+    const pat = extractRulePattern(c.host).replace(/'/g, "");
+    const ifc = (c.iface || "").replace(/'/g, "");
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 9px;background:var(--bg);border:1px solid var(--line);border-radius:4px;font-family:var(--mono);font-size:11px;">
+      <span style="color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" title="${c.host}">${c.host}</span>
+      <span style="color:var(--emerald);white-space:nowrap;">${c.iface}</span>
+      <span style="color:var(--muted);white-space:nowrap;">↓${fmtBytes(c.rx_bytes)} ↑${fmtBytes(c.tx_bytes)} • ${c.age_sec}s</span>
+      <span style="display:flex;gap:4px;flex-shrink:0;">
+        <button class="chip-btn" title="Pin ${pat} to ${ifc}" onclick="quickRule('${pat}','pin','${ifc}')">Pin</button>
+        <button class="chip-btn" title="Block ${pat}" onclick="quickRule('${pat}','block','')">Block</button>
+      </span>
+    </div>`;
+  }).join("");
 }
 
 function renderSplitBar() {
