@@ -268,7 +268,11 @@
     }
     .card-body { flex: 1; overflow-y: auto; padding: 12px; }
     .logs-grid { flex: 1; min-height: 0; padding: 12px; display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px; }
-    .set-card { max-width: 560px; width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; box-shadow: var(--card-shadow); }
+    .set-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 12px; width: 100%; max-width: 1040px; align-content: start;
+    }
+    .set-card { width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; box-shadow: var(--card-shadow); }
     .set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 14px; border-bottom: 1px solid var(--line); }
     .set-row:last-child { border-bottom: none; }
     .set-lbl { font-size: 13px; font-weight: 600; color: var(--text); }
@@ -582,41 +586,63 @@
         </div>
 
         <div id="page-settings" class="page">
-          <div class="panel-wrap" style="align-items:flex-start;">
-            <section class="set-card">
-              <div class="sec-head"><span>PREFERENCES</span></div>
-              <div class="set-row">
-                <div><div class="set-lbl">Auto-Connect on Launch</div><div class="set-sub">Automatically start routing when DualNet opens</div></div>
-                <button id="autoConnBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleAutoConn()">OFF</button>
-              </div>
-              <div class="set-row">
-                <div><div class="set-lbl">Launch on Windows Boot</div><div class="set-sub">Start DualNet minimized to system tray</div></div>
-                <button id="bootBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleBoot()">OFF</button>
-              </div>
-              <div class="set-row">
-                <div><div class="set-lbl">Privacy Mask (HIDE IP)</div><div class="set-sub">Mask local and public IP addresses in the UI</div></div>
-                <button id="hideIpBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleHideIp()">OFF</button>
-              </div>
-              <div class="set-row">
-                <div><div class="set-lbl">Appearance Theme</div><div class="set-sub">Switch between Dark and Light interface</div></div>
-                <button id="themeBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleTheme()">DARK</button>
-              </div>
-              <div class="set-row">
-                <div><div class="set-lbl">Downloads Save Folder</div><div class="set-sub" id="setDlSub">Default: ~/Downloads/DualNet</div></div>
-                <div style="display:flex;gap:6px;">
-                  <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="pickDlFolder()">Browse...</button>
-                  <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="openDlFolder()">Open</button>
+          <div class="panel-wrap" style="overflow-y:auto;">
+            <div class="set-grid">
+              <section class="set-card">
+                <div class="sec-head"><span>ENGINE &amp; NETWORK</span></div>
+                <div class="set-row">
+                  <div><div class="set-lbl">Auto-Connect on Launch</div><div class="set-sub">Automatically start routing when DualNet opens</div></div>
+                  <button id="autoConnBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleAutoConn()">OFF</button>
                 </div>
-              </div>
-              <div class="set-row">
-                <div><div class="set-lbl">Quick Start Guide</div><div class="set-sub">Show the 3-step setup banner on Overview</div></div>
-                <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="showGuide()">Show Again</button>
-              </div>
-              <div class="set-row">
-                <div><div class="set-lbl">About DualNet</div><div class="set-sub">v2.1.0 — Zero-VPS Multi-WAN Load Balancer &amp; Downloader</div></div>
-                <span style="font-family:var(--mono);font-size:10px;color:var(--emerald);font-weight:700;">v2.1.0</span>
-              </div>
-            </section>
+                <div class="set-row">
+                  <div><div class="set-lbl">Launch on Windows Boot</div><div class="set-sub">Start DualNet minimized to system tray</div></div>
+                  <button id="bootBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleBoot()">OFF</button>
+                </div>
+                <div class="set-row">
+                  <div><div class="set-lbl">Local Proxy Port</div><div class="set-sub">SOCKS5 &amp; HTTP port (stop engine to edit)</div></div>
+                  <input id="setPortInput" class="port-in" type="number" value="1080" min="1024" max="65535" onchange="document.getElementById('portInput').value=this.value;syncPorts()" />
+                </div>
+              </section>
+
+              <section class="set-card">
+                <div class="sec-head"><span>PRIVACY &amp; APPEARANCE</span></div>
+                <div class="set-row">
+                  <div><div class="set-lbl">Privacy Mask (HIDE IP)</div><div class="set-sub">Mask local and public IP addresses in the UI</div></div>
+                  <button id="hideIpBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleHideIp()">OFF</button>
+                </div>
+                <div class="set-row">
+                  <div><div class="set-lbl">Appearance Theme</div><div class="set-sub">Switch between Dark and Light interface</div></div>
+                  <button id="themeBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleTheme()">DARK</button>
+                </div>
+                <div class="set-row">
+                  <div><div class="set-lbl">Quick Start Guide</div><div class="set-sub">Show the 3-step setup banner on Overview</div></div>
+                  <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="showGuide()">Show Again</button>
+                </div>
+              </section>
+
+              <section class="set-card">
+                <div class="sec-head"><span>DOWNLOADS &amp; SYSTEM</span></div>
+                <div class="set-row">
+                  <div><div class="set-lbl">Downloads Save Folder</div><div class="set-sub" id="setDlSub">Default: ~/Downloads/DualNet</div></div>
+                  <div style="display:flex;gap:6px;">
+                    <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="pickDlFolder()">Browse...</button>
+                    <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="openDlFolder()">Open</button>
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div><div class="set-lbl">Clipboard Watch</div><div class="set-sub">Auto-grab copied .zip/.iso/.exe URLs on focus</div></div>
+                  <button id="setClipBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleClipWatch()">OFF</button>
+                </div>
+                <div class="set-row">
+                  <div><div class="set-lbl">Reset UI Preferences</div><div class="set-sub">Restore default theme, guide, and collapsed panels</div></div>
+                  <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="resetUiDefaults()">Reset</button>
+                </div>
+                <div class="set-row">
+                  <div><div class="set-lbl">About DualNet</div><div class="set-sub">v2.1.0 — Zero-VPS Multi-WAN Load Balancer &amp; Downloader</div></div>
+                  <span style="font-family:var(--mono);font-size:10px;color:var(--emerald);font-weight:700;">v2.1.0</span>
+                </div>
+              </section>
+            </div>
           </div>
         </div>
       </div>
@@ -703,6 +729,8 @@
       if (isNaN(p) || p < 1024) p = 1024;
       if (p > 65535) p = 65535;
       inp.value = p;
+      const setInp = document.getElementById("setPortInput");
+      if (setInp) setInp.value = p;
       document.getElementById("chipPort").textContent = p;
       document.querySelectorAll(".p-port").forEach(e => e.textContent = p);
       document.getElementById("c-aria").textContent = `aria2c -x 16 -s 16 --all-proxy=http://127.0.0.1:${p} <URL>`;
@@ -895,10 +923,33 @@
     let lastClipUrl = "";
     function renderClipWatchBtn() {
       const b = document.getElementById("clipWatchBtn");
-      if (!b) return;
-      b.textContent = clipWatch ? "CLIP WATCH: ON" : "CLIP WATCH: OFF";
-      b.style.borderColor = clipWatch ? "var(--emerald)" : "var(--line)";
-      b.style.color = clipWatch ? "var(--emerald)" : "var(--muted)";
+      if (b) {
+        b.textContent = clipWatch ? "CLIP WATCH: ON" : "CLIP WATCH: OFF";
+        b.style.borderColor = clipWatch ? "var(--emerald)" : "var(--line)";
+        b.style.color = clipWatch ? "var(--emerald)" : "var(--muted)";
+      }
+      const sb = document.getElementById("setClipBtn");
+      if (sb) {
+        sb.textContent = clipWatch ? "ON" : "OFF";
+        sb.style.borderColor = clipWatch ? "var(--emerald)" : "var(--line)";
+        sb.style.color = clipWatch ? "var(--emerald)" : "var(--muted)";
+      }
+    }
+    function resetUiDefaults() {
+      try {
+        localStorage.removeItem("dualnet.hideGuide");
+        localStorage.removeItem("dualnet.pipeCollapsed");
+        localStorage.removeItem("dualnet.clipWatch");
+        localStorage.removeItem("dualnet.theme");
+      } catch {}
+      theme = "dark"; applyTheme();
+      clipWatch = false; renderClipWatchBtn();
+      document.getElementById("pipeSection")?.classList.remove("collapsed");
+      const pb = document.getElementById("pipeToggleBtn");
+      if (pb) pb.textContent = "HIDE";
+      const g = document.getElementById("guideBanner");
+      if (g) g.style.display = "flex";
+      showToast("UI preferences restored to defaults.", true);
     }
     function toggleClipWatch() {
       clipWatch = !clipWatch;
@@ -1549,10 +1600,12 @@
         const stTxt = document.getElementById("stateText");
         const btn = document.getElementById("toggleBtn");
         const portIn = document.getElementById("portInput");
+        const setPortIn = document.getElementById("setPortInput");
         if (portIn) {
           portIn.disabled = !!st.running;
           portIn.title = st.running ? "Stop engine to change port" : "Local SOCKS5/HTTP proxy port (1024-65535)";
         }
+        if (setPortIn) setPortIn.disabled = !!st.running;
         const tag = document.querySelector(".state-tag");
         if (st.running) {
           led.classList.add("on");
