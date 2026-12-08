@@ -458,12 +458,12 @@
 
             <section class="chart-box">
               <div class="sec-head">
-                <span>THROUGHPUT TELEMETRY (MBPS)</span>
+                <span style="display:flex;align-items:center;gap:6px;">THROUGHPUT TELEMETRY (MBPS) <span title="Per-flow balancing combines multiple connections (browsers, Speed Test, Turbo Downloader). A single TCP stream uses 1 link." style="cursor:help;padding:1px 5px;border-radius:3px;border:1px solid var(--border);font-size:9px;color:var(--muted);text-transform:none;">Multi-flow ?</span></span>
                 <div style="display:flex;align-items:center;gap:10px;">
                   <div id="chartLegend" style="display:flex;gap:10px;text-transform:none;"></div>
                   <span id="peakReadout" style="font-family:var(--mono);font-size:10px;color:var(--muted);">PEAK: 0.0M</span>
                   <span id="speedPill" onclick="showLastSpeedTest()" style="display:none;cursor:pointer;padding:2px 7px;border-radius:3px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.3);color:var(--emerald);font-family:var(--mono);font-size:10px;font-weight:700;"></span>
-                  <button id="speedTestBtn" class="btn-flat" style="padding:2px 8px;font-size:10px;font-family:var(--mono);" onclick="runSpeedTest()">SPEED TEST (5s)</button>
+                  <button id="speedTestBtn" class="btn-flat" title="Runs parallel streams across all enabled links (single-stream tests cap at 1 link)" style="padding:2px 8px;font-size:10px;font-family:var(--mono);" onclick="runSpeedTest()">SPEED TEST (5s)</button>
                   <div class="seg">
                     <button id="mRx" class="active" onclick="setMode('rx')">RX</button>
                     <button id="mTx" onclick="setMode('tx')">TX</button>
