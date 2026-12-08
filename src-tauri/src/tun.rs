@@ -1,7 +1,120 @@
 //! System-wide Wintun Layer-3 TUN mode (Windows).
 
 use crate::proxy::ServerCore;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+
+pub(crate) fn should_bypass_tun(addr: SocketAddr) -> bool {
+    let ip = addr.ip();
+    if ip.is_loopback() || ip.is_multicast() || ip.is_unspecified() {
+        return true;
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_broadcast()
+                || v4.is_link_local()
+                || v4.is_private()
+                || (v4.octets()[0] == 198 && (v4.octets()[1] & 0xfe) == 18)
+        }
+        IpAddr::V6(v6) => {
+            let s0 = v6.segments()[0];
+            (s0 & 0xffc0) == 0xfe80 || (s0 & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+fn read_dns_name(pkt: &[u8], mut off: usize) -> Option<(String, usize)> {
+    let mut labels = Vec::new();
+    let mut end_off = None;
+    let mut jumps = 0;
+    while off < pkt.len() {
+        let len = pkt[off];
+        if len == 0 {
+            if end_off.is_none() {
+                end_off = Some(off + 1);
+            }
+            return Some((labels.join("."), end_off.unwrap()));
+        }
+        if (len & 0xC0) == 0xC0 {
+            if off + 1 >= pkt.len() || jumps >= 16 {
+                return None;
+            }
+            if end_off.is_none() {
+                end_off = Some(off + 2);
+            }
+            let ptr = (((len & 0x3F) as usize) << 8) | (pkt[off + 1] as usize);
+            off = ptr;
+            jumps += 1;
+            continue;
+        }
+        let l = len as usize;
+        off += 1;
+        if off + l > pkt.len() {
+            return None;
+        }
+        labels.push(String::from_utf8_lossy(&pkt[off..off + l]).into_owned());
+        off += l;
+    }
+    None
+}
+
+pub(crate) fn parse_dns_response_ips(pkt: &[u8]) -> Option<(String, Vec<IpAddr>)> {
+    if pkt.len() < 12 || (pkt[2] & 0x80) == 0 {
+        return None;
+    }
+    let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]);
+    let ancount = u16::from_be_bytes([pkt[6], pkt[7]]);
+    if qdcount == 0 || ancount == 0 {
+        return None;
+    }
+    let (qname, mut off) = read_dns_name(pkt, 12)?;
+    if off + 4 > pkt.len() {
+        return None;
+    }
+    off += 4; // QTYPE + QCLASS
+    for _ in 1..qdcount {
+        let (_, next_off) = read_dns_name(pkt, off)?;
+        if next_off + 4 > pkt.len() {
+            return None;
+        }
+        off = next_off + 4;
+    }
+
+    let mut ips = Vec::new();
+    for _ in 0..ancount {
+        if off >= pkt.len() {
+            break;
+        }
+        let (_, next_off) = read_dns_name(pkt, off)?;
+        off = next_off;
+        if off + 10 > pkt.len() {
+            break;
+        }
+        let rtype = u16::from_be_bytes([pkt[off], pkt[off + 1]]);
+        let rdlen = u16::from_be_bytes([pkt[off + 8], pkt[off + 9]]) as usize;
+        off += 10;
+        if off + rdlen > pkt.len() {
+            break;
+        }
+        if rtype == 1 && rdlen == 4 {
+            ips.push(IpAddr::V4(Ipv4Addr::new(
+                pkt[off],
+                pkt[off + 1],
+                pkt[off + 2],
+                pkt[off + 3],
+            )));
+        } else if rtype == 28 && rdlen == 16 {
+            let b: [u8; 16] = pkt[off..off + 16].try_into().ok()?;
+            ips.push(IpAddr::V6(Ipv6Addr::from(b)));
+        }
+        off += rdlen;
+    }
+    if qname.is_empty() || ips.is_empty() {
+        None
+    } else {
+        Some((qname, ips))
+    }
+}
 
 #[cfg(target_os = "windows")]
 mod imp {
@@ -177,6 +290,23 @@ mod imp {
         }
     }
 
+    pub fn cleanup_orphan_routes() {
+        if !is_elevated() {
+            return;
+        }
+        let dll_path = std::env::temp_dir().join("dualnet_wintun.dll");
+        if !dll_path.exists() {
+            return;
+        }
+        if let Ok(wintun) = unsafe { wintun::load_from_path(&dll_path) } {
+            if let Ok(adapter) = wintun::Adapter::open(&wintun, ADAPTER_NAME) {
+                if let Ok(if_idx) = adapter.get_adapter_index() {
+                    cleanup_routes(if_idx);
+                }
+            }
+        }
+    }
+
     pub fn start_tun(core: Arc<ServerCore>) -> Result<TunHandle, String> {
         let dll_path = std::env::temp_dir().join("dualnet_wintun.dll");
         let need_write = std::fs::metadata(&dll_path)
@@ -241,20 +371,24 @@ mod imp {
             return Err("Failed to configure system routes (Administrator required).".into());
         }
 
-        // IPv6 TUN leak guard: capture ::/1 and 8000::/1 so IPv6 never bypasses DualNet
-        let _ = run_netsh(&[
-            "interface", "ipv6", "set", "address",
-            &format!("interface={idx_s}"),
-            "fd00:198:18::1/64",
-        ]);
-        let _ = run_netsh(&[
-            "interface", "ipv6", "add", "route",
-            "::/1", &idx_s, "fd00:198:18::2", "metric=5",
-        ]);
-        let _ = run_netsh(&[
-            "interface", "ipv6", "add", "route",
-            "8000::/1", &idx_s, "fd00:198:18::2", "metric=5",
-        ]);
+        // IPv6 TUN leak guard: capture ::/1 and 8000::/1 when any system adapter has IPv6
+        let guard_ipv6 = core.has_ipv6_uplink()
+            || crate::net::detect_interfaces().iter().any(|i| i.ipv6.is_some());
+        if guard_ipv6 {
+            let _ = run_netsh(&[
+                "interface", "ipv6", "set", "address",
+                &format!("interface={idx_s}"),
+                "fd00:198:18::1/64",
+            ]);
+            let _ = run_netsh(&[
+                "interface", "ipv6", "add", "route",
+                "::/1", &idx_s, "fd00:198:18::2", "metric=5",
+            ]);
+            let _ = run_netsh(&[
+                "interface", "ipv6", "add", "route",
+                "8000::/1", &idx_s, "fd00:198:18::2", "metric=5",
+            ]);
+        }
 
         let (pkt_tx, pkt_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let rx_sess = session.clone();
@@ -296,14 +430,20 @@ mod imp {
                         match stream {
                             IpStackStream::Tcp(tcp) => {
                                 let peer = tcp.peer_addr();
-                                if should_bypass_tun(peer) {
+                                if should_bypass_tun(peer) || (peer.is_ipv6() && !c.has_ipv6_uplink()) {
                                     continue;
                                 }
                                 tokio::spawn(async move {
-                                    let host_k = peer.to_string();
-                                    let ip_k = peer.ip().to_string();
-                                    if let Some((remote, iface)) = c.open_balanced_connection_for(&[peer], Some(&ip_k)).await {
-                                        c.pipe_bidirectional_for(tcp, remote, iface, &host_k).await;
+                                    let domain = c.lookup_dns_host(&peer.ip());
+                                    let rule_key = domain
+                                        .as_deref()
+                                        .map(|d| d.to_string())
+                                        .unwrap_or_else(|| peer.ip().to_string());
+                                    let live_host = domain
+                                        .map(|d| format!("{d}:{}", peer.port()))
+                                        .unwrap_or_else(|| peer.to_string());
+                                    if let Some((remote, iface)) = c.open_balanced_connection_for(&[peer], Some(&rule_key)).await {
+                                        c.pipe_bidirectional_for(tcp, remote, iface, &live_host).await;
                                     }
                                 });
                             }
@@ -330,31 +470,25 @@ mod imp {
         })
     }
 
-    fn should_bypass_tun(addr: SocketAddr) -> bool {
-        let ip = addr.ip();
-        if ip.is_loopback() || ip.is_multicast() || ip.is_unspecified() {
-            return true;
-        }
-        match ip {
-            std::net::IpAddr::V4(v4) => {
-                v4.is_broadcast()
-                    || v4.is_link_local()
-                    || (v4.octets()[0] == 198 && (v4.octets()[1] & 0xfe) == 18)
-            }
-            std::net::IpAddr::V6(v6) => {
-                let s0 = v6.segments()[0];
-                (s0 & 0xffc0) == 0xfe80 || (s0 == 0xfd00 && v6.segments()[1] == 0x0198)
-            }
-        }
-    }
-
     async fn handle_tun_udp(
         udp: &mut ipstack::IpStackUdpStream,
         peer: SocketAddr,
         core: &Arc<ServerCore>,
     ) {
+        if peer.is_ipv6() && !core.has_ipv6_uplink() {
+            return;
+        }
+        let domain = core.lookup_dns_host(&peer.ip());
+        let rule_key = domain
+            .as_deref()
+            .map(|d| d.to_string())
+            .unwrap_or_else(|| peer.ip().to_string());
+        let live_host = domain
+            .map(|d| format!("udp:{d}:{}", peer.port()))
+            .unwrap_or_else(|| format!("udp:{peer}"));
+
         let Some(iface) = core
-            .next_interface_order()
+            .next_interface_order_for(Some(&rule_key))
             .into_iter()
             .find(|i| i.bind_addr_for(peer).is_some())
         else {
@@ -373,17 +507,21 @@ mod imp {
         }
         iface.active_conns.fetch_add(1, Ordering::Relaxed);
         iface.total_conns.fetch_add(1, Ordering::Relaxed);
+        let (conn_id, conn_rx, conn_tx) = core.insert_live_conn(&live_host, &iface.label);
 
         let mut up_buf = vec![0u8; 65535];
         let mut dn_buf = vec![0u8; 65535];
         loop {
             tokio::select! {
+                _ = core.reset_notify.notified() => break,
+                _ = core.shutdown.notified() => break,
                 res = tokio::time::timeout(Duration::from_secs(60), udp.read(&mut up_buf)) => {
                     match res {
                         Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
                         Ok(Ok(n)) => {
                             if sock.send(&up_buf[..n]).await.is_ok() {
                                 iface.tx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                                conn_tx.fetch_add(n as u64, Ordering::Relaxed);
                             } else {
                                 iface.failures.fetch_add(1, Ordering::Relaxed);
                                 break;
@@ -395,15 +533,22 @@ mod imp {
                     match res {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
+                            if peer.port() == 53 {
+                                if let Some((qname, ips)) = parse_dns_response_ips(&dn_buf[..n]) {
+                                    core.record_dns_mappings(&qname, &ips);
+                                }
+                            }
                             if udp.write_all(&dn_buf[..n]).await.is_err() {
                                 break;
                             }
                             iface.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                            conn_rx.fetch_add(n as u64, Ordering::Relaxed);
                         }
                     }
                 }
             }
         }
+        core.remove_live_conn(conn_id);
         iface.active_conns.fetch_sub(1, Ordering::Relaxed);
     }
 }
@@ -416,9 +561,49 @@ mod imp {
     pub fn relaunch_as_admin(_args: &str) -> Result<(), String> {
         Err("UAC elevation is Windows-only.".into())
     }
+    pub fn cleanup_orphan_routes() {}
     pub fn start_tun(_core: Arc<ServerCore>) -> Result<TunHandle, String> {
         Err("System-Wide Wintun TUN mode is currently Windows-only.".into())
     }
 }
 
-pub use imp::{is_elevated, relaunch_as_admin, start_tun, TunHandle};
+pub use imp::{cleanup_orphan_routes, is_elevated, relaunch_as_admin, start_tun, TunHandle};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_bypass_tun_handles_rfc1918_and_public() {
+        assert!(should_bypass_tun("192.168.1.1:80".parse().unwrap()));
+        assert!(should_bypass_tun("10.0.0.5:445".parse().unwrap()));
+        assert!(should_bypass_tun("172.16.4.2:8080".parse().unwrap()));
+        assert!(should_bypass_tun("127.0.0.1:1080".parse().unwrap()));
+        assert!(should_bypass_tun("198.18.0.1:53".parse().unwrap()));
+        assert!(should_bypass_tun("[fd00:198:18::1]:53".parse().unwrap()));
+        assert!(!should_bypass_tun("1.1.1.1:443".parse().unwrap()));
+        assert!(!should_bypass_tun("[2606:4700:4700::1111]:443".parse().unwrap()));
+    }
+
+    #[test]
+    fn parse_dns_response_ips_extracts_a_record() {
+        // Minimal DNS response for "example.com" -> A 93.184.216.34
+        let pkt: Vec<u8> = vec![
+            0x12, 0x34, // ID
+            0x81, 0x80, // Flags: response
+            0x00, 0x01, // QDCOUNT = 1
+            0x00, 0x01, // ANCOUNT = 1
+            0x00, 0x00, 0x00, 0x00,
+            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0,
+            0x00, 0x01, 0x00, 0x01, // QTYPE A, QCLASS IN
+            0xC0, 0x0C, // Pointer to QNAME
+            0x00, 0x01, 0x00, 0x01, // TYPE A, CLASS IN
+            0x00, 0x00, 0x00, 0x3C, // TTL 60
+            0x00, 0x04, // RDLEN 4
+            93, 184, 216, 34, // RDATA
+        ];
+        let (name, ips) = parse_dns_response_ips(&pkt).expect("valid dns");
+        assert_eq!(name, "example.com");
+        assert_eq!(ips, vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]);
+    }
+}

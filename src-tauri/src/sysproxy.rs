@@ -94,6 +94,22 @@ mod imp {
         PREV_STATE.lock().unwrap().is_some()
     }
 
+    pub fn cleanup_orphan_system_proxy() {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok(key) = hkcu.open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            KEY_READ | KEY_WRITE,
+        ) {
+            let enable: u32 = key.get_value("ProxyEnable").unwrap_or(0);
+            let server: String = key.get_value("ProxyServer").unwrap_or_default();
+            if enable == 1 && server.starts_with("127.0.0.1:") {
+                let _ = key.set_value("ProxyEnable", &0u32);
+                let _ = key.delete_value("ProxyServer");
+                notify_wininet();
+            }
+        }
+    }
+
     pub fn get_auto_start() -> bool {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
@@ -127,6 +143,7 @@ mod imp {
     pub fn is_system_proxy_active() -> bool {
         false
     }
+    pub fn cleanup_orphan_system_proxy() {}
     pub fn get_auto_start() -> bool {
         false
     }
@@ -136,6 +153,6 @@ mod imp {
 }
 
 pub use imp::{
-    enable_system_proxy, get_auto_start, is_system_proxy_active, restore_system_proxy,
-    set_auto_start,
+    cleanup_orphan_system_proxy, enable_system_proxy, get_auto_start, is_system_proxy_active,
+    restore_system_proxy, set_auto_start,
 };

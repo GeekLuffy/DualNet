@@ -392,6 +392,8 @@ fn main() {
 
     tauri::Builder::default()
         .setup(move |app| {
+            sysproxy::cleanup_orphan_system_proxy();
+            tun::cleanup_orphan_routes();
             let cfg_path = app
                 .path()
                 .app_config_dir()

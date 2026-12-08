@@ -312,6 +312,7 @@ pub struct ServerCore {
     pub rules: Mutex<Vec<RoutingRule>>,
     next_conn_id: AtomicU64,
     pub live_conns: Mutex<HashMap<u64, LiveConnEntry>>,
+    pub dns_hosts: Mutex<HashMap<IpAddr, String>>,
     pub events: Mutex<VecDeque<EngineEvent>>,
     pub udp_rebind: Notify,
     pub reset_notify: Notify,
@@ -333,6 +334,7 @@ impl ServerCore {
             rules: Mutex::new(Vec::new()),
             next_conn_id: AtomicU64::new(1),
             live_conns: Mutex::new(HashMap::new()),
+            dns_hosts: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::with_capacity(MAX_EVENTS)),
             udp_rebind: Notify::new(),
             reset_notify: Notify::new(),
@@ -340,6 +342,90 @@ impl ServerCore {
         });
         core.rebuild_rr_pool();
         core
+    }
+
+    pub fn has_ipv6_uplink(&self) -> bool {
+        let ifaces = self.interfaces.lock().unwrap();
+        ifaces
+            .iter()
+            .any(|i| i.is_available() && i.ipv6.lock().unwrap().is_some())
+    }
+
+    pub fn record_dns_mappings(&self, domain: &str, ips: &[IpAddr]) {
+        if domain.is_empty() || ips.is_empty() {
+            return;
+        }
+        let mut cache = self.dns_hosts.lock().unwrap();
+        if cache.len() >= 2048 {
+            cache.clear();
+        }
+        let clean = domain.trim_end_matches('.').to_lowercase();
+        for ip in ips {
+            cache.insert(*ip, clean.clone());
+        }
+    }
+
+    pub fn lookup_dns_host(&self, ip: &IpAddr) -> Option<String> {
+        self.dns_hosts.lock().unwrap().get(ip).cloned()
+    }
+
+    pub fn insert_live_conn(&self, host: &str, iface: &str) -> (u64, Arc<AtomicU64>, Arc<AtomicU64>) {
+        let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
+        let conn_rx = Arc::new(AtomicU64::new(0));
+        let conn_tx = Arc::new(AtomicU64::new(0));
+        self.live_conns.lock().unwrap().insert(
+            conn_id,
+            LiveConnEntry {
+                host: host.to_string(),
+                iface: iface.to_string(),
+                rx_bytes: conn_rx.clone(),
+                tx_bytes: conn_tx.clone(),
+                started_at: Instant::now(),
+            },
+        );
+        (conn_id, conn_rx, conn_tx)
+    }
+
+    pub fn remove_live_conn(&self, conn_id: u64) {
+        self.live_conns.lock().unwrap().remove(&conn_id);
+    }
+
+    pub fn hotplug_new_interfaces(&self, detected: &[crate::net::DetectedInterface]) -> Vec<String> {
+        let mut added = Vec::new();
+        {
+            let mut ifaces = self.interfaces.lock().unwrap();
+            for d in detected {
+                if d.is_virtual || d.ip.is_empty() {
+                    continue;
+                }
+                let exists = ifaces.iter().any(|i| {
+                    i.name == d.name || *i.ip.lock().unwrap() == d.ip
+                });
+                if !exists {
+                    let cfg = InterfaceConfigInput {
+                        name: Some(d.name.clone()),
+                        label: Some(d.name.clone()),
+                        ip: d.ip.clone(),
+                        ipv6: d.ipv6.clone(),
+                        weight: Some(1),
+                        enabled: Some(true),
+                        cap_bytes: Some(0),
+                        max_gb: None,
+                    };
+                    ifaces.push(Arc::new(InterfaceState::from_input(&cfg)));
+                    added.push(format!("{} ({})", d.name, d.ip));
+                }
+            }
+        }
+        if !added.is_empty() {
+            self.rebuild_rr_pool();
+            self.udp_rebind.notify_waiters();
+            self.reset_notify.notify_waiters();
+            for name in &added {
+                self.record_event("info", format!("Hotplug detected {name} — added to pool & rebalancing"));
+            }
+        }
+        added
     }
 
     pub fn record_event(&self, kind: &str, message: impl Into<String>) {
@@ -586,19 +672,7 @@ impl ServerCore {
         C: AsyncReadExt + AsyncWriteExt + Unpin,
         R: AsyncReadExt + AsyncWriteExt + Unpin,
     {
-        let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
-        let conn_rx = Arc::new(AtomicU64::new(0));
-        let conn_tx = Arc::new(AtomicU64::new(0));
-        self.live_conns.lock().unwrap().insert(
-            conn_id,
-            LiveConnEntry {
-                host: host.to_string(),
-                iface: iface.label.clone(),
-                rx_bytes: conn_rx.clone(),
-                tx_bytes: conn_tx.clone(),
-                started_at: Instant::now(),
-            },
-        );
+        let (conn_id, conn_rx, conn_tx) = self.insert_live_conn(host, &iface.label);
 
         let (mut cr, mut cw) = tokio::io::split(&mut client);
         let (mut rr, mut rw) = tokio::io::split(&mut remote);
@@ -644,7 +718,7 @@ impl ServerCore {
             _ = self.reset_notify.notified() => {}
             _ = async { tokio::join!(tx_fut, rx_fut); } => {}
         }
-        self.live_conns.lock().unwrap().remove(&conn_id);
+        self.remove_live_conn(conn_id);
         iface.active_conns.fetch_sub(1, Ordering::Relaxed);
     }
 }
@@ -1218,6 +1292,19 @@ impl ProxyController {
                         }
                     }
                 }
+            }
+        });
+
+        // Hotplug watcher (auto-detect newly plugged physical NICs every 5s)
+        let hotplug_core = core.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = hotplug_core.shutdown.notified() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                }
+                let detected = crate::net::detect_interfaces();
+                hotplug_core.hotplug_new_interfaces(&detected);
             }
         });
 
@@ -1849,5 +1936,45 @@ mod tests {
         assert!(!matches_rule_pattern("*.bank.com", "notbank.com"));
         assert!(matches_rule_pattern("192.168.*", "192.168.1.50"));
         assert!(matches_rule_pattern("zoom.us", "ZOOM.US"));
+    }
+
+    #[test]
+    fn dns_cache_and_hotplug_new_interfaces() {
+        let core = ServerCore::new(&[mk_cfg("127.0.0.1", "Wi-Fi", 2, None, true)], false);
+        let ip: IpAddr = "93.184.216.34".parse().unwrap();
+        core.record_dns_mappings("Example.COM.", &[ip]);
+        assert_eq!(core.lookup_dns_host(&ip).as_deref(), Some("example.com"));
+
+        let added = core.hotplug_new_interfaces(&[
+            crate::net::DetectedInterface {
+                name: "Wi-Fi".into(),
+                index: 1,
+                ip: "127.0.0.1".into(),
+                ipv6: None,
+                description: "Wi-Fi".into(),
+                is_virtual: false,
+                recommended: true,
+            },
+            crate::net::DetectedInterface {
+                name: "VirtualBox".into(),
+                index: 2,
+                ip: "192.168.56.1".into(),
+                ipv6: None,
+                description: "VirtualBox".into(),
+                is_virtual: true,
+                recommended: false,
+            },
+            crate::net::DetectedInterface {
+                name: "USB 5G".into(),
+                index: 3,
+                ip: "10.42.0.2".into(),
+                ipv6: None,
+                description: "USB 5G".into(),
+                is_virtual: false,
+                recommended: true,
+            },
+        ]);
+        assert_eq!(added, vec!["USB 5G (10.42.0.2)"]);
+        assert_eq!(core.interfaces.lock().unwrap().len(), 2);
     }
 }
