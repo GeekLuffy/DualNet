@@ -447,7 +447,9 @@ async function loadInterfaces() {
   renderNics();
   const sel = document.getElementById("ruleTarget");
   if (sel) {
-    sel.innerHTML = detected.map(d => `<option value="${d.name}">${d.name}</option>`).join("");
+    sel.innerHTML = detected.length > 0
+      ? detected.map(d => `<option value="${d.name}">${d.name}</option>`).join("")
+      : `<option value="">No uplinks yet</option>`;
   }
 }
 

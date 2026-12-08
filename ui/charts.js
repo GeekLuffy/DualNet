@@ -31,8 +31,8 @@
     const color = (!running || !n.online || n.cap_reached) ? lineHi : colors[idx % colors.length];
 
     ctx.strokeStyle = color;
-    ctx.lineWidth = rate > 0.1 ? 2 : 1;
-    ctx.globalAlpha = rate > 0.1 ? 0.85 : 0.35;
+    ctx.lineWidth = rate > 0.1 ? 2 : 1.25;
+    ctx.globalAlpha = rate > 0.1 ? 0.9 : 0.65;
     ctx.beginPath();
     ctx.moveTo(leftX + 54, h / 2);
     ctx.bezierCurveTo(leftX + 120, h / 2, midX - 120, y, midX - 92, y);

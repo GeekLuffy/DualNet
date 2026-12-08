@@ -173,12 +173,12 @@
                 <div class="dl-toolbar">
                   <div style="display:flex;gap:8px;">
                     <input id="dlUrl" class="dl-in" type="text" placeholder="Paste or drop direct http(s):// file URL (.zip, .mkv, .iso, .exe)..." onkeydown="if (event.key === 'Enter') startTurboDownload()" />
-                    <button class="btn-go" style="padding:7px 14px;" onclick="startTurboDownload()">Download</button>
+                    <button class="btn-go" style="padding:7px 14px;min-width:96px;" onclick="startTurboDownload()">Download</button>
                   </div>
                   <div style="display:flex;align-items:center;gap:8px;">
                     <span style="font-family:var(--mono);font-size:11px;color:var(--muted);">SAVE TO:</span>
                     <input id="dlDir" class="dl-in" type="text" placeholder="Default: ~/Downloads/DualNet" onchange="syncDlDirLabel();pushUpdate()" style="padding:4px 8px;font-size:11px;color:var(--muted);" />
-                    <button class="btn-flat" style="padding:5px 10px;" onclick="pickDlFolder()">Browse...</button>
+                    <button class="btn-flat" style="padding:5px 10px;min-width:96px;" onclick="pickDlFolder()">Browse...</button>
                   </div>
                 </div>
                 <div id="dlList" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;"></div>
@@ -219,7 +219,7 @@
                       <option value="primary">Primary Only (No Split)</option>
                       <option value="block">Block</option>
                     </select>
-                    <select id="ruleTarget" class="dl-in" style="padding:4px 8px;font-size:11px;"></select>
+                    <select id="ruleTarget" class="dl-in" style="padding:4px 8px;font-size:11px;"><option value="">No uplinks yet</option></select>
                   </div>
                   <div class="chip-row">
                     <button class="chip-btn" onclick="document.getElementById('rulePat').value='chrome.exe'">chrome.exe</button>
@@ -343,7 +343,7 @@
                   <div><div class="set-lbl">About DualNet</div><div class="set-sub" id="updateStatus">v2.1.0 — Zero-VPS Multi-WAN Load Balancer &amp; Downloader</div></div>
                   <div style="display:flex;align-items:center;gap:6px;">
                     <span style="font-family:var(--mono);font-size:10px;color:var(--emerald);font-weight:700;">v2.1.0</span>
-                    <button id="checkUpdateBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="checkUpdates(true)">Check Updates</button>
+                    <button id="checkUpdateBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);white-space:nowrap;" onclick="checkUpdates(true)">Check Updates</button>
                   </div>
                 </div>
                 <div class="set-row">
