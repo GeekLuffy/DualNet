@@ -285,7 +285,16 @@
                   <input id="setPortInput" class="port-in" type="number" value="1080" min="1024" max="65535" onchange="document.getElementById('portInput').value=this.value;syncPorts()" />
                 </div>
                 <div class="set-row">
-                  <div><div class="set-lbl">TUN DNS Servers</div><div class="set-sub">Primary/secondary IPv4 DNS for ALL APPS (TUN)</div></div>
+                  <div>
+                    <div class="set-lbl">TUN DNS Servers</div>
+                    <div class="set-sub" id="setDnsSub">Primary/secondary IPv4 DNS for ALL APPS (TUN)</div>
+                    <div class="chip-row">
+                      <button class="chip-btn" onclick="setDnsPreset('1.1.1.1, 8.8.8.8')">Cloudflare</button>
+                      <button class="chip-btn" onclick="setDnsPreset('8.8.8.8, 8.8.4.4')">Google</button>
+                      <button class="chip-btn" onclick="setDnsPreset('9.9.9.9, 149.112.112.112')">Quad9</button>
+                      <button class="chip-btn" onclick="setDnsPreset('192.168.1.1')">Router</button>
+                    </div>
+                  </div>
                   <input id="setDnsInput" class="dl-in" type="text" value="1.1.1.1, 8.8.8.8" placeholder="1.1.1.1, 8.8.8.8" onchange="pushUpdate()" style="width:155px;padding:4px 8px;font-size:11px;font-family:var(--mono);" />
                 </div>
               </section>
@@ -307,7 +316,7 @@
               </section>
 
               <section class="set-card">
-                <div class="sec-head"><span>DOWNLOADS &amp; SYSTEM</span></div>
+                <div class="sec-head"><span>DOWNLOADS &amp; STORAGE</span></div>
                 <div class="set-row">
                   <div><div class="set-lbl">Downloads Save Folder</div><div class="set-sub" id="setDlSub">Default: ~/Downloads/DualNet</div></div>
                   <div style="display:flex;gap:6px;">
@@ -319,16 +328,20 @@
                   <div><div class="set-lbl">Clipboard Watch</div><div class="set-sub">Auto-grab copied .zip/.iso/.exe URLs on focus</div></div>
                   <button id="setClipBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleClipWatch()">OFF</button>
                 </div>
-                <div class="set-row">
-                  <div><div class="set-lbl">Reset UI Preferences</div><div class="set-sub">Restore default theme, guide, and collapsed panels</div></div>
-                  <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="resetUiDefaults()">Reset</button>
-                </div>
+              </section>
+
+              <section class="set-card">
+                <div class="sec-head"><span>ABOUT &amp; UPDATES</span></div>
                 <div class="set-row">
                   <div><div class="set-lbl">About DualNet</div><div class="set-sub" id="updateStatus">v2.1.0 — Zero-VPS Multi-WAN Load Balancer &amp; Downloader</div></div>
                   <div style="display:flex;align-items:center;gap:6px;">
                     <span style="font-family:var(--mono);font-size:10px;color:var(--emerald);font-weight:700;">v2.1.0</span>
                     <button id="checkUpdateBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="checkUpdates(true)">Check Updates</button>
                   </div>
+                </div>
+                <div class="set-row">
+                  <div><div class="set-lbl">Reset UI Preferences</div><div class="set-sub">Restore default theme, guide, and collapsed panels</div></div>
+                  <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="resetUiDefaults()">Reset</button>
                 </div>
               </section>
             </div>

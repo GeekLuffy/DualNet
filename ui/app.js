@@ -604,6 +604,14 @@ function renderStrategy() {
   document.getElementById("sBackup")?.classList.toggle("active", strategy === "backup");
 }
 
+function setDnsPreset(val) {
+  const el = document.getElementById("setDnsInput");
+  if (!el || el.disabled) { showToast("Stop TUN engine before changing DNS presets."); return; }
+  el.value = val;
+  pushUpdate();
+  showToast("TUN DNS set to " + val, "ok");
+}
+
 function addRule() {
   const pat = (document.getElementById("rulePat")?.value || "").trim();
   if (!pat) { showToast("Enter a domain or IP pattern first."); return; }
@@ -785,6 +793,14 @@ async function poll() {
       portIn.title = st.running ? "Stop engine to change port" : "Local SOCKS5/HTTP proxy port (1024-65535)";
     }
     if (setPortIn) setPortIn.disabled = !!st.running;
+    const setDnsIn = document.getElementById("setDnsInput");
+    const setDnsSub = document.getElementById("setDnsSub");
+    if (setDnsIn) {
+      const tunBusy = !!(st.running && st.tun_mode);
+      setDnsIn.disabled = tunBusy;
+      setDnsIn.title = tunBusy ? "Stop TUN engine to apply new DNS servers" : "Primary/secondary IPv4 DNS for ALL APPS (TUN)";
+      if (setDnsSub) setDnsSub.textContent = tunBusy ? "Stop TUN to edit (applies on next TUN start)" : "Primary/secondary IPv4 DNS for ALL APPS (TUN)";
+    }
     const tag = document.querySelector(".state-tag");
     if (st.running) {
       led.classList.add("on");
