@@ -517,6 +517,9 @@
                   <button class="btn-flat" style="padding:2px 8px;font-size:9px;font-family:var(--mono);" onclick="resetActiveConns()" title="Close active tunnels so apps immediately reconnect across current uplinks">Reset Connections</button>
                 </div>
               </div>
+              <div style="padding:8px 12px 0;">
+                <input id="connFilter" class="dl-in" type="text" placeholder="Filter host or connection (e.g. google, Wi-Fi)..." oninput="renderLiveConns()" style="width:100%;padding:5px 8px;font-size:11px;" />
+              </div>
               <div id="liveConnList" class="card-body" style="display:flex;flex-direction:column;gap:5px;">
                 <div style="font-family:var(--mono);font-size:11px;color:var(--muted);">No active connections yet. Start the engine and browse or download to see live routing.</div>
               </div>
@@ -1704,26 +1707,34 @@
           lastEvents = st.events;
           renderEvents();
         }
-        const conns = st.active_conns || [];
-        const lcc = document.getElementById("liveConnCount");
-        if (lcc) lcc.textContent = conns.length;
-        const lcl = document.getElementById("liveConnList");
-        if (lcl) {
-          if (conns.length === 0) {
-            lcl.innerHTML = `<div style="font-family:var(--mono);font-size:11px;color:var(--muted);">No active connections yet. Start the engine and browse or download to see live routing.</div>`;
-          } else {
-            lcl.innerHTML = conns.map(c =>
-              `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 9px;background:var(--bg);border:1px solid var(--line);border-radius:4px;font-family:var(--mono);font-size:11px;">
-                <span style="color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%;">${c.host}</span>
-                <span style="color:var(--emerald);">${c.iface}</span>
-                <span style="color:var(--muted);">↓${fmtBytes(c.rx_bytes)} ↑${fmtBytes(c.tx_bytes)} • ${c.age_sec}s</span>
-              </div>`
-            ).join("");
-          }
-        }
+        lastActiveConns = st.active_conns || [];
+        renderLiveConns();
 
         drawChart(lastIfaces);
       } catch (e) {}
+    }
+
+    let lastActiveConns = [];
+    function renderLiveConns() {
+      const q = (document.getElementById("connFilter")?.value || "").trim().toLowerCase();
+      const conns = q
+        ? lastActiveConns.filter(c => c.host.toLowerCase().includes(q) || c.iface.toLowerCase().includes(q))
+        : lastActiveConns;
+      const lcc = document.getElementById("liveConnCount");
+      if (lcc) lcc.textContent = conns.length;
+      const lcl = document.getElementById("liveConnList");
+      if (!lcl) return;
+      if (conns.length === 0) {
+        lcl.innerHTML = `<div style="font-family:var(--mono);font-size:11px;color:var(--muted);">${q ? "No connections match filter." : "No active connections yet. Start the engine and browse or download to see live routing."}</div>`;
+        return;
+      }
+      lcl.innerHTML = conns.map(c =>
+        `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 9px;background:var(--bg);border:1px solid var(--line);border-radius:4px;font-family:var(--mono);font-size:11px;">
+          <span style="color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%;">${c.host}</span>
+          <span style="color:var(--emerald);">${c.iface}</span>
+          <span style="color:var(--muted);">↓${fmtBytes(c.rx_bytes)} ↑${fmtBytes(c.tx_bytes)} • ${c.age_sec}s</span>
+        </div>`
+      ).join("");
     }
 
     function renderSplitBar() {
