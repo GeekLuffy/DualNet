@@ -46,7 +46,7 @@
   <!-- Title & Tagline -->
   <text x="188" y="96" fill="#f3f4f6" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="44" font-weight="800" letter-spacing="3">DUALNET</text>
   <rect x="424" y="66" width="76" height="24" rx="6" fill="rgba(16,185,129,0.14)" stroke="#10b981" stroke-width="1"/>
-  <text x="462" y="82" text-anchor="middle" fill="#10b981" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12" font-weight="700">v2.1.0</text>
+  <text x="462" y="82" text-anchor="middle" fill="#10b981" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12" font-weight="700">v2.2.0</text>
 
   <text x="190" y="130" fill="#94a3b8" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="16" font-weight="500">
     Combine Wi-Fi + 5G + Ethernet into one faster link.

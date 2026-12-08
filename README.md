@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/hero.svg?v=2" alt="DualNet — Multi-WAN Connection Combiner" width="100%"/>
+<img src="docs/hero.svg?v=3" alt="DualNet — Multi-WAN Connection Combiner" width="100%"/>
 
 <br/><br/>
 
@@ -13,7 +13,7 @@
 <h3>Combine Wi-Fi, 5G USB Tethering, and Ethernet into one faster, resilient connection — with zero VPS, zero cloud relays, and zero monthly fees.</h3>
 
 <p>
-  <a href="https://github.com/GeekLuffy/DualNet/releases/latest"><strong>Download v2.1.0</strong></a>
+  <a href="https://github.com/GeekLuffy/DualNet/releases/latest"><strong>Download v2.2.0</strong></a>
   &nbsp;·&nbsp;
   <a href="#how-it-works">How It Works</a>
   &nbsp;·&nbsp;
@@ -33,10 +33,11 @@
 | Capability | **DualNet** | Paid Bonding VPNs | Basic Proxy Scripts |
 | :--- | :---: | :---: | :---: |
 | **100% Free & Open Source (Zero-VPS)** | ✅ | ❌ Monthly subscription | ✅ |
-| **System-Wide Wintun TUN Mode** | ✅ | ✅ | ❌ |
+| **System-Wide Wintun TUN Mode + Custom DNS** | ✅ | ✅ | ❌ |
+| **Per-App (`.exe`) & Domain Rules + Live Socket Inspector** | ✅ | ✅ | ❌ |
 | **Smart Strategies (`Combine` / `Sticky` / `Low Ping` / `Backup`)** | ✅ | ✅ | ❌ |
 | **Built-in Multi-Segment Downloader (Pause & Resume)** | ✅ | ❌ | ❌ |
-| **Wildcard Bypass & Pinning Rules + Live Socket Inspector** | ✅ | ✅ | ❌ |
+| **5s Adapter Hotplug & Crash Route/Proxy Recovery** | ✅ | ✅ | ❌ |
 | **Native Desktop App (~5 MB Installer, Dark & Light UI)** | ✅ | ✅ | ❌ CLI only |
 
 ---
@@ -49,9 +50,10 @@
 
 DualNet runs natively in **Rust + Tokio** on your machine and binds outbound sockets directly to each physical adapter via Windows `IP_UNICAST_IF`. You can switch between **3 routing modes** at any time:
 
-- **`ALL APPS (TUN)`** — System-wide Wintun Layer-3 virtual adapter (auto-prompts Windows UAC) to route all PC apps including Telegram, Steam, and desktop clients.
-- **`SYSTEM`** — Automatically configures Windows System Proxy for Chrome, Edge, and Windows HTTP apps (safely reverted on stop or exit).
+- **`ALL APPS (TUN)`** — System-wide Wintun Layer-3 virtual adapter (auto-prompts Windows UAC) with **RFC1918 LAN bypass**, **IPv6 leak guard**, **configurable DNS** (`1.1.1.1`, `8.8.8.8`, `9.9.9.9`, or local router), DNS domain snooping, and automatic startup orphan-route cleanup.
+- **`SYSTEM`** — Automatically configures Windows System Proxy for Chrome, Edge, and Windows HTTP apps (safely reverted on stop, exit, or crash recovery).
 - **`APP PROXY`** — Local `127.0.0.1:1080` SOCKS5 (TCP + UDP) & HTTP/HTTPS proxy for qBittorrent, FDM, FoxyProxy, `aria2c`, and `yt-dlp`.
+- **5-Second Adapter Hotplug:** Plug in 5G USB tethering mid-session and DualNet automatically adds it to the active pool and rebalances sockets.
 
 ---
 
@@ -67,24 +69,24 @@ DualNet runs natively in **Rust + Tokio** on your machine and binds outbound soc
 
 ### Multi-Segment Turbo Downloader (`Downloads`)
 - **Work-Stealing HTTP Range Splitter:** Paste or drop any direct `http(s)://` file link (`.zip`, `.mkv`, `.iso`, `.exe`, etc.) to split it across Wi-Fi + 5G + Ethernet simultaneously.
-- **True Pause & Resume:** Pause active downloads without losing progress; remaining byte ranges are preserved and resumed cleanly across currently enabled connections.
+- **True Pause & Resume + Safe Filenames:** Pause active downloads without losing progress; remaining byte ranges resume cleanly across currently enabled connections, and duplicate filenames auto-rename (`file (1).ext`) instead of overwriting.
 - **Built-in Productivity:** `Enter`-to-download, optional **Clip Watch** for copied archive/installer URLs, custom save folder (`Browse...`), `Retry`, `Remove`, and `Clear Finished`.
 
-### Live Connections Inspector & Bypass/Pinning Rules (`Live & Rules`)
-- **Live Active Connections:** Real-time table of open sockets and tunnels (`Destination`, assigned `Connection`, `↓ RX / ↑ TX`, and connection age).
-- **Custom Routing Rules:** Match wildcard domains or IPs (`*.bank.com`, `192.168.*`, `zoom.us`) to **Pin to Connection**, force **Primary Only (No Split)**, or **Block**.
+### Live Connections Inspector & Per-App / Domain Rules (`Live & Rules`)
+- **Live Active Connections:** Real-time socket & TUN TCP/UDP feed (`app.exe · host:port`, assigned uplink, `↓ RX / ↑ TX`, age) with instant search filter and **Reset Connections** to force stale sockets onto newly plugged links.
+- **Per-App (`.exe`) & Wildcard Rules:** Match Windows executables (`obs64.exe`, `chrome.exe`, `discord.exe`) or wildcard domains/IPs (`*.bank.com`, `192.168.*`) to **Pin to Connection**, force **Primary Only (No Split)**, or **Block** — via 1-click buttons right on live sockets or preset chips.
 
-### Auto-Failover & Flagship Telemetry
+### Auto-Failover, In-App Updater & Flagship Telemetry
 - **Auto-Failover Health Loop:** Probes enabled connections every 10 seconds; failed links automatically drop to `0x` (`FAILOVER`) and restore their configured weight once healthy.
-- **Dark & Light Themes:** High-contrast Dark and Light themes featuring an animated **Capacity Split** bar, live routing pipeline, per-card **sparklines**, RTT latency pills, 5-second **Combined Speed Test**, CSV export, and system tray + launch-on-boot support.
+- **Dark & Light Themes + In-App Update Checker:** Crisp Dark and Light themes featuring an animated **Capacity Split** bar, live routing pipeline, per-card **sparklines**, RTT latency pills, 5-second **Combined Speed Test**, CSV export, tray + launch-on-boot, and automatic GitHub Release update checks in **Settings**.
 
 ---
 
 ## Quick Start
 
 1. Download the latest release from [**GitHub Releases**](https://github.com/GeekLuffy/DualNet/releases/latest):
-   - **`DualNet_2.1.0_x64-setup.exe`** — Recommended Windows installer (NSIS)
-   - **`DualNet_2.1.0_x64_en-US.msi`** — Windows MSI installer
+   - **`DualNet_2.2.0_x64-setup.exe`** — Recommended Windows installer (NSIS)
+   - **`DualNet_2.2.0_x64_en-US.msi`** — Windows MSI installer
    - **`DualNet.exe`** — Portable standalone executable
    - **`SHA256SUMS.txt`** — Verify file integrity (`certutil -hashfile DualNet.exe SHA256`)
 
@@ -139,11 +141,19 @@ cd src-tauri && cargo tauri build
 ```text
 DualNet/
 ├── docs/               # Animated SVG hero & architecture graphics
-├── src-tauri/          # Rust + Tokio proxy engine, Wintun TUN, HTTP Range downloader & Tauri host
-├── ui/                 # Frameless multi-page Dark/Light desktop UI
+├── src-tauri/          # Rust + Tokio proxy engine, Wintun TUN, IP Helper lookup, HTTP Range downloader & Tauri host
+├── ui/                 # Modular Dark/Light desktop UI (index.html, styles.css, app.js, charts.js)
 ├── legacy-python/      # Original zero-dependency Python CLI/Web prototype
-└── .github/workflows/  # Cross-platform CI for Rust & Python tests
+└── .github/workflows/  # Cross-platform CI tests + automated Windows Release builds
 ```
+
+---
+
+## Roadmap & Future Scope
+
+- **DualNet Relay (Optional Self-Hosted QUIC/UDP Mode):** Pair with a user-hosted VPS for packet-level single-socket upload aggregation (OBS live streams) and hitless call failover — keeping Zero-VPS as the default.
+- **Persistent Data-Cap History:** Persist daily and monthly GB counters per uplink across restarts.
+- **OSS Code Signing (SignPath Foundation):** Signed Windows installers with zero SmartScreen prompts.
 
 ---
 
