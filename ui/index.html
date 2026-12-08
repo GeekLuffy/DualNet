@@ -60,7 +60,7 @@
     /* Frameless Custom Titlebar */
     .titlebar {
       height: 44px; flex-shrink: 0;
-      display: flex; align-items: center; justify-content: space-between;
+      display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
       padding: 0 0 0 14px; background: var(--surface); border-bottom: 1px solid var(--line);
     }
     .brand { display: flex; align-items: center; gap: 10px; }
@@ -74,7 +74,7 @@
     .brand-name { font-family: var(--mono); font-weight: 700; font-size: 13px; letter-spacing: 1px; }
     .brand-ver { font-family: var(--mono); font-size: 10px; color: var(--muted); }
 
-    .win-btns { display: flex; height: 100%; margin-left: 8px; -webkit-app-region: no-drag; }
+    .win-btns { display: flex; height: 100%; justify-self: end; -webkit-app-region: no-drag; }
     .bar-center { display: flex; align-items: center; gap: 8px; -webkit-app-region: no-drag; }
     .state-tag {
       display: inline-flex; align-items: center; gap: 6px;
@@ -141,7 +141,7 @@
     .page.active { display: flex; }
 
     /* Overview Grid (Uplinks Rail + Telemetry Stage) */
-    #page-overview.active { display: grid; grid-template-columns: 325px 1fr; }
+    #page-overview.active { display: grid; grid-template-columns: 336px 1fr; }
 
     /* Left Uplinks Rail */
     .rail {
@@ -211,7 +211,7 @@
     /* Right Telemetry Stage */
     .stage {
       display: flex; flex-direction: column; min-height: 0; min-width: 0;
-      padding: 12px; gap: 10px;
+      padding: 14px; gap: 10px; overflow-y: auto;
     }
 
     .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; flex-shrink: 0; }
@@ -312,12 +312,12 @@
     }
     .guide-bar {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      padding: 8px 12px; border-radius: 4px; background: var(--surface);
+      padding: 9px 13px; border-radius: 8px; background: var(--surface);
       border: 1px solid var(--line); border-left: 3px solid var(--emerald);
       font-size: 12px; color: var(--text); flex-shrink: 0; box-shadow: var(--card-shadow);
     }
     .hint-bar {
-      display: none; padding: 7px 12px; border-radius: 4px;
+      display: none; padding: 8px 13px; border-radius: 8px;
       background: rgba(245, 158, 11, 0.10); border: 1px solid rgba(245, 158, 11, 0.30);
       font-size: 12px; color: var(--amber); flex-shrink: 0;
     }
