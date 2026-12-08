@@ -605,6 +605,10 @@
                   <div><div class="set-lbl">Local Proxy Port</div><div class="set-sub">SOCKS5 &amp; HTTP port (stop engine to edit)</div></div>
                   <input id="setPortInput" class="port-in" type="number" value="1080" min="1024" max="65535" onchange="document.getElementById('portInput').value=this.value;syncPorts()" />
                 </div>
+                <div class="set-row">
+                  <div><div class="set-lbl">TUN DNS Servers</div><div class="set-sub">Primary/secondary IPv4 DNS for ALL APPS (TUN)</div></div>
+                  <input id="setDnsInput" class="dl-in" type="text" value="1.1.1.1, 8.8.8.8" placeholder="1.1.1.1, 8.8.8.8" onchange="pushUpdate()" style="width:155px;padding:4px 8px;font-size:11px;font-family:var(--mono);" />
+                </div>
               </section>
 
               <section class="set-card">
@@ -1068,6 +1072,7 @@
         try {
           const cfg = await invoke("get_config");
           if (cfg.port) { document.getElementById("portInput").value = cfg.port; syncPorts(); }
+          if (cfg.dns_servers && document.getElementById("setDnsInput")) { document.getElementById("setDnsInput").value = cfg.dns_servers; }
           autoWeight = !!cfg.auto_weight;
           autoConnect = !!cfg.auto_connect;
           strategy = cfg.strategy || "combine";
@@ -1301,7 +1306,8 @@
         }));
         const port = parseInt(document.getElementById("portInput").value, 10) || 1080;
         const downloadDir = (document.getElementById("dlDir")?.value || "").trim() || null;
-        await invoke("update_config", { interfaces: ifaces, port, autoWeight, autoConnect, downloadDir, strategy, rules, configState: selectedState });
+        const dnsServers = (document.getElementById("setDnsInput")?.value || "").trim() || null;
+        await invoke("update_config", { interfaces: ifaces, port, autoWeight, autoConnect, downloadDir, strategy, rules, dnsServers, configState: selectedState });
       }, 200);
     }
 
@@ -1402,6 +1408,7 @@
       syncPorts();
       if (btn) { btn.disabled = true; btn.textContent = "Starting..."; }
       try {
+        const dnsServers = (document.getElementById("setDnsInput")?.value || "").trim() || null;
         await invoke("start_proxy", {
           interfaces: chosen,
           port,
@@ -1410,6 +1417,7 @@
           sysProxy: routeMode === "sys",
           strategy,
           rules,
+          dnsServers,
           configState: selectedState,
         });
         rxHist = {}; txHist = {}; peakRx = 0; peakTx = 0;

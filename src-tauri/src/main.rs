@@ -53,6 +53,8 @@ struct SavedConfig {
     strategy: String,
     #[serde(default)]
     rules: Vec<RoutingRule>,
+    #[serde(default)]
+    dns_servers: Option<String>,
     interfaces: HashMap<String, SavedAdapter>,
 }
 
@@ -71,6 +73,7 @@ impl Default for SavedConfig {
             download_dir: None,
             strategy: default_strategy(),
             rules: Vec::new(),
+            dns_servers: None,
             interfaces: HashMap::new(),
         }
     }
@@ -127,6 +130,7 @@ async fn start_proxy(
     sys_proxy: Option<bool>,
     strategy: Option<String>,
     rules: Option<Vec<RoutingRule>>,
+    dns_servers: Option<String>,
     config_state: Option<HashMap<String, SavedAdapter>>,
 ) -> Result<u16, String> {
     let aw = auto_weight.unwrap_or(false);
@@ -135,6 +139,7 @@ async fn start_proxy(
     let prev = load_config_file(&state.config_path);
     let strat = strategy.unwrap_or_else(|| prev.strategy.clone());
     let rule_list = rules.unwrap_or_else(|| prev.rules.clone());
+    let dns_str = dns_servers.or(prev.dns_servers).unwrap_or_else(|| "1.1.1.1, 8.8.8.8".into());
 
     if let Some(map) = &config_state {
         save_config_file(
@@ -148,6 +153,7 @@ async fn start_proxy(
                 download_dir: prev.download_dir,
                 strategy: strat.clone(),
                 rules: rule_list.clone(),
+                dns_servers: Some(dns_str.clone()),
                 interfaces: map.clone(),
             },
         );
@@ -162,6 +168,7 @@ async fn start_proxy(
 
     state.controller.set_strategy(&strat);
     state.controller.set_rules(rule_list);
+    state.controller.set_dns_servers(&dns_str);
     let actual_port = state.controller.start(interfaces, port, aw, tm, sp).await?;
     Ok(actual_port)
 }
@@ -181,11 +188,13 @@ fn update_config(
     download_dir: Option<String>,
     strategy: Option<String>,
     rules: Option<Vec<RoutingRule>>,
+    dns_servers: Option<String>,
     config_state: Option<HashMap<String, SavedAdapter>>,
 ) -> bool {
     let prev = load_config_file(&state.config_path);
     let strat = strategy.unwrap_or(prev.strategy);
     let rule_list = rules.unwrap_or(prev.rules);
+    let dns_str = dns_servers.or(prev.dns_servers).unwrap_or_else(|| "1.1.1.1, 8.8.8.8".into());
     save_config_file(
         &state.config_path,
         &SavedConfig {
@@ -197,11 +206,13 @@ fn update_config(
             download_dir: download_dir.or(prev.download_dir),
             strategy: strat.clone(),
             rules: rule_list.clone(),
+            dns_servers: Some(dns_str.clone()),
             interfaces: config_state.unwrap_or(prev.interfaces),
         },
     );
     state.controller.set_strategy(&strat);
     state.controller.set_rules(rule_list);
+    state.controller.set_dns_servers(&dns_str);
     state.controller.update_config(interfaces, auto_weight)
 }
 

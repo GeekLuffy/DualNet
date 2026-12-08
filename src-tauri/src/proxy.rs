@@ -310,6 +310,7 @@ pub struct ServerCore {
     pub auto_weight: AtomicBool,
     pub strategy: Mutex<String>,
     pub rules: Mutex<Vec<RoutingRule>>,
+    pub dns_servers: Mutex<Vec<String>>,
     next_conn_id: AtomicU64,
     pub live_conns: Mutex<HashMap<u64, LiveConnEntry>>,
     pub dns_hosts: Mutex<HashMap<IpAddr, String>>,
@@ -317,6 +318,21 @@ pub struct ServerCore {
     pub udp_rebind: Notify,
     pub reset_notify: Notify,
     pub shutdown: Notify,
+}
+
+pub fn parse_dns_servers(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = raw
+        .split([',', ';', ' '])
+        .map(str::trim)
+        .filter(|s| s.parse::<Ipv4Addr>().is_ok())
+        .map(str::to_string)
+        .collect();
+    out.truncate(2);
+    if out.is_empty() {
+        vec!["1.1.1.1".into(), "8.8.8.8".into()]
+    } else {
+        out
+    }
 }
 
 pub(crate) fn format_live_host(app: Option<&str>, host: &str, port: u16) -> String {
@@ -339,6 +355,7 @@ impl ServerCore {
             auto_weight: AtomicBool::new(auto_weight),
             strategy: Mutex::new("combine".into()),
             rules: Mutex::new(Vec::new()),
+            dns_servers: Mutex::new(vec!["1.1.1.1".into(), "8.8.8.8".into()]),
             next_conn_id: AtomicU64::new(1),
             live_conns: Mutex::new(HashMap::new()),
             dns_hosts: Mutex::new(HashMap::new()),
@@ -1188,6 +1205,7 @@ pub struct ProxyController {
     running: AtomicBool,
     strategy: Mutex<String>,
     rules: Mutex<Vec<RoutingRule>>,
+    dns_servers: Mutex<Vec<String>>,
     port: Mutex<u16>,
     started_at: Mutex<Option<Instant>>,
     last_sample: Mutex<Instant>,
@@ -1204,6 +1222,7 @@ impl ProxyController {
             running: AtomicBool::new(false),
             strategy: Mutex::new("combine".into()),
             rules: Mutex::new(Vec::new()),
+            dns_servers: Mutex::new(vec!["1.1.1.1".into(), "8.8.8.8".into()]),
             port: Mutex::new(1080),
             started_at: Mutex::new(None),
             last_sample: Mutex::new(Instant::now()),
@@ -1234,6 +1253,7 @@ impl ProxyController {
         let core = ServerCore::new(&configs, auto_weight);
         *core.strategy.lock().unwrap() = self.strategy.lock().unwrap().clone();
         *core.rules.lock().unwrap() = self.rules.lock().unwrap().clone();
+        *core.dns_servers.lock().unwrap() = self.dns_servers.lock().unwrap().clone();
         if tun_mode {
             match start_tun(core.clone()) {
                 Ok(handle) => {
@@ -1414,6 +1434,14 @@ impl ProxyController {
         *self.rules.lock().unwrap() = rules.clone();
         if let Some(core) = self.core.lock().unwrap().as_ref() {
             *core.rules.lock().unwrap() = rules;
+        }
+    }
+
+    pub fn set_dns_servers(&self, raw: &str) {
+        let parsed = parse_dns_servers(raw);
+        *self.dns_servers.lock().unwrap() = parsed.clone();
+        if let Some(core) = self.core.lock().unwrap().as_ref() {
+            *core.dns_servers.lock().unwrap() = parsed;
         }
     }
 
@@ -2056,5 +2084,14 @@ mod tests {
 
         let r2 = core.find_matching_rule(&["telemetry_svc.exe", "example.com"]).unwrap();
         assert!(!core.apply_rule_order(&mut ord, r2));
+    }
+
+    #[test]
+    fn parse_dns_servers_validates_ipv4_and_falls_back() {
+        assert_eq!(
+            parse_dns_servers("9.9.9.9, 192.168.1.1, invalid"),
+            vec!["9.9.9.9", "192.168.1.1"]
+        );
+        assert_eq!(parse_dns_servers("not-an-ip"), vec!["1.1.1.1", "8.8.8.8"]);
     }
 }

@@ -335,16 +335,20 @@ mod imp {
             &format!("name={ADAPTER_NAME}"),
             "static", "198.18.0.1", "255.255.255.0",
         ])?;
+        let dns_list = core.dns_servers.lock().unwrap().clone();
+        let primary_dns = dns_list.first().map(String::as_str).unwrap_or("1.1.1.1");
         let _ = run_netsh(&[
             "interface", "ip", "set", "dns",
             &format!("name={ADAPTER_NAME}"),
-            "static", "1.1.1.1",
+            "static", primary_dns,
         ]);
-        let _ = run_netsh(&[
-            "interface", "ip", "add", "dns",
-            &format!("name={ADAPTER_NAME}"),
-            "8.8.8.8", "index=2",
-        ]);
+        if let Some(sec_dns) = dns_list.get(1) {
+            let _ = run_netsh(&[
+                "interface", "ip", "add", "dns",
+                &format!("name={ADAPTER_NAME}"),
+                sec_dns, "index=2",
+            ]);
+        }
 
         let session = Arc::new(
             adapter
