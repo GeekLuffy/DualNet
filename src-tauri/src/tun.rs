@@ -433,16 +433,25 @@ mod imp {
                                 if should_bypass_tun(peer) || (peer.is_ipv6() && !c.has_ipv6_uplink()) {
                                     continue;
                                 }
+                                let src_port = tcp.local_addr().port();
                                 tokio::spawn(async move {
+                                    let app_name = crate::net::lookup_process_for_tcp_port(src_port);
                                     let domain = c.lookup_dns_host(&peer.ip());
                                     let rule_key = domain
                                         .as_deref()
                                         .map(|d| d.to_string())
                                         .unwrap_or_else(|| peer.ip().to_string());
-                                    let live_host = domain
-                                        .map(|d| format!("{d}:{}", peer.port()))
-                                        .unwrap_or_else(|| peer.to_string());
-                                    if let Some((remote, iface)) = c.open_balanced_connection_for(&[peer], Some(&rule_key)).await {
+                                    let host_disp = domain
+                                        .unwrap_or_else(|| peer.ip().to_string());
+                                    let live_host = crate::proxy::format_live_host(
+                                        app_name.as_deref(),
+                                        &host_disp,
+                                        peer.port(),
+                                    );
+                                    if let Some((remote, iface)) = c
+                                        .open_balanced_connection_with_app(&[peer], Some(&rule_key), app_name.as_deref())
+                                        .await
+                                    {
                                         c.pipe_bidirectional_for(tcp, remote, iface, &live_host).await;
                                     }
                                 });
@@ -478,17 +487,25 @@ mod imp {
         if peer.is_ipv6() && !core.has_ipv6_uplink() {
             return;
         }
+        let app_name = crate::net::lookup_process_for_udp_port(udp.local_addr().port());
         let domain = core.lookup_dns_host(&peer.ip());
         let rule_key = domain
             .as_deref()
             .map(|d| d.to_string())
             .unwrap_or_else(|| peer.ip().to_string());
-        let live_host = domain
-            .map(|d| format!("udp:{d}:{}", peer.port()))
-            .unwrap_or_else(|| format!("udp:{peer}"));
+        let host_disp = domain.unwrap_or_else(|| peer.ip().to_string());
+        let live_host = format!(
+            "udp:{}",
+            crate::proxy::format_live_host(app_name.as_deref(), &host_disp, peer.port())
+        );
 
-        let Some(iface) = core
-            .next_interface_order_for(Some(&rule_key))
+        let mut order = core.next_interface_order_for(Some(&rule_key));
+        if let Some(rule) = core.find_matching_rule(&[app_name.as_deref().unwrap_or(""), &rule_key]) {
+            if !core.apply_rule_order(&mut order, rule) {
+                return;
+            }
+        }
+        let Some(iface) = order
             .into_iter()
             .find(|i| i.bind_addr_for(peer).is_some())
         else {

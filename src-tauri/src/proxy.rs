@@ -319,6 +319,13 @@ pub struct ServerCore {
     pub shutdown: Notify,
 }
 
+pub(crate) fn format_live_host(app: Option<&str>, host: &str, port: u16) -> String {
+    match app {
+        Some(a) if !a.is_empty() => format!("{a} · {host}:{port}"),
+        _ => format!("{host}:{port}"),
+    }
+}
+
 impl ServerCore {
     pub fn new(configs: &[InterfaceConfigInput], auto_weight: bool) -> Arc<Self> {
         let ifaces: Vec<Arc<InterfaceState>> = configs
@@ -600,37 +607,58 @@ impl ServerCore {
         ordered
     }
 
-    pub(crate) async fn open_balanced_connection_for(
+    pub(crate) fn find_matching_rule(&self, keys: &[&str]) -> Option<RoutingRule> {
+        let rules = self.rules.lock().unwrap();
+        rules
+            .iter()
+            .find(|r| {
+                keys.iter()
+                    .any(|k| !k.is_empty() && matches_rule_pattern(&r.pattern, k))
+            })
+            .cloned()
+    }
+
+    pub(crate) fn apply_rule_order(
+        &self,
+        order: &mut Vec<Arc<InterfaceState>>,
+        rule: RoutingRule,
+    ) -> bool {
+        match rule.action.as_str() {
+            "block" => return false,
+            "pin" => {
+                if let Some(tgt) = rule.target_iface.as_deref() {
+                    if let Some(pos) = order.iter().position(|i| i.name == tgt || i.label == tgt) {
+                        let pinned = order.remove(pos);
+                        order.insert(0, pinned);
+                    }
+                }
+            }
+            "primary" => {
+                order.sort_by_key(|i| std::cmp::Reverse(i.weight.load(Ordering::Relaxed)));
+            }
+            _ => {}
+        }
+        true
+    }
+
+    pub(crate) async fn open_balanced_connection_with_app(
         &self,
         targets: &[SocketAddr],
         host_key: Option<&str>,
+        app_name: Option<&str>,
     ) -> Option<(TcpStream, Arc<InterfaceState>)> {
-        let key = host_key.map(str::to_string).or_else(|| targets.first().map(|t| t.ip().to_string()));
-        let matched_rule = key.as_deref().and_then(|k| {
-            self.rules
-                .lock()
-                .unwrap()
-                .iter()
-                .find(|r| matches_rule_pattern(&r.pattern, k))
-                .cloned()
-        });
+        let key = host_key
+            .map(str::to_string)
+            .or_else(|| targets.first().map(|t| t.ip().to_string()));
+        let matched_rule = self.find_matching_rule(&[
+            app_name.unwrap_or(""),
+            key.as_deref().unwrap_or(""),
+        ]);
 
         let mut order = self.next_interface_order_for(key.as_deref());
         if let Some(rule) = matched_rule {
-            match rule.action.as_str() {
-                "block" => return None,
-                "pin" => {
-                    if let Some(tgt) = rule.target_iface.as_deref() {
-                        if let Some(pos) = order.iter().position(|i| i.name == tgt || i.label == tgt) {
-                            let pinned = order.remove(pos);
-                            order.insert(0, pinned);
-                        }
-                    }
-                }
-                "primary" => {
-                    order.sort_by_key(|i| std::cmp::Reverse(i.weight.load(Ordering::Relaxed)));
-                }
-                _ => {}
+            if !self.apply_rule_order(&mut order, rule) {
+                return None;
             }
         }
 
@@ -739,6 +767,10 @@ async fn resolve_targets(host: &str, port: u16) -> Vec<SocketAddr> {
 
 async fn handle_client(mut client: TcpStream, core: Arc<ServerCore>) {
     let _ = client.set_nodelay(true);
+    let app_name = client
+        .peer_addr()
+        .ok()
+        .and_then(|a| crate::net::lookup_process_for_tcp_port(a.port()));
     let mut first = [0u8; 1];
     if tokio::time::timeout(Duration::from_secs(10), client.read_exact(&mut first))
         .await
@@ -750,13 +782,13 @@ async fn handle_client(mut client: TcpStream, core: Arc<ServerCore>) {
     }
 
     if first[0] == 0x05 {
-        handle_socks5(client, core).await;
+        handle_socks5(client, core, app_name).await;
     } else if first[0].is_ascii_alphabetic() {
-        handle_http(first[0], client, core).await;
+        handle_http(first[0], client, core, app_name).await;
     }
 }
 
-async fn handle_socks5(mut client: TcpStream, core: Arc<ServerCore>) {
+async fn handle_socks5(mut client: TcpStream, core: Arc<ServerCore>, app_name: Option<String>) {
     let mut nmethods = [0u8; 1];
     if client.read_exact(&mut nmethods).await.is_err() {
         return;
@@ -831,7 +863,10 @@ async fn handle_socks5(mut client: TcpStream, core: Arc<ServerCore>) {
         return;
     }
 
-    let Some((remote, iface)) = core.open_balanced_connection_for(&targets, Some(&target_host)).await else {
+    let Some((remote, iface)) = core
+        .open_balanced_connection_with_app(&targets, Some(&target_host), app_name.as_deref())
+        .await
+    else {
         let _ = client.write_all(b"\x05\x05\x00\x01\x00\x00\x00\x00\x00\x00").await;
         return;
     };
@@ -844,7 +879,8 @@ async fn handle_socks5(mut client: TcpStream, core: Arc<ServerCore>) {
         iface.active_conns.fetch_sub(1, Ordering::Relaxed);
         return;
     }
-    core.pipe_bidirectional_for(client, remote, iface, &format!("{target_host}:{target_port}")).await;
+    let live_host = format_live_host(app_name.as_deref(), &target_host, target_port);
+    core.pipe_bidirectional_for(client, remote, iface, &live_host).await;
 }
 
 async fn rebind_udp_sockets(
@@ -1040,7 +1076,12 @@ fn parse_host_port(authority: &str, default_port: u16) -> (String, u16) {
     (s.to_string(), default_port)
 }
 
-async fn handle_http(first_byte: u8, client: TcpStream, core: Arc<ServerCore>) {
+async fn handle_http(
+    first_byte: u8,
+    client: TcpStream,
+    core: Arc<ServerCore>,
+    app_name: Option<String>,
+) {
     let mut reader = BufReader::new(client);
     let mut line = String::new();
     if tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))
@@ -1088,7 +1129,10 @@ async fn handle_http(first_byte: u8, client: TcpStream, core: Arc<ServerCore>) {
             let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
             return;
         }
-        let Some((remote, iface)) = core.open_balanced_connection_for(&targets, Some(&host)).await else {
+        let Some((remote, iface)) = core
+            .open_balanced_connection_with_app(&targets, Some(&host), app_name.as_deref())
+            .await
+        else {
             let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
             return;
         };
@@ -1096,7 +1140,8 @@ async fn handle_http(first_byte: u8, client: TcpStream, core: Arc<ServerCore>) {
             iface.active_conns.fetch_sub(1, Ordering::Relaxed);
             return;
         }
-        core.pipe_bidirectional_for(client, remote, iface, &format!("{host}:{port}")).await;
+        let live_host = format_live_host(app_name.as_deref(), &host, port);
+        core.pipe_bidirectional_for(client, remote, iface, &live_host).await;
     } else {
         let (host, port, path_q) = if let Some(rest) = target.strip_prefix("http://") {
             let (auth, pq) = match rest.find('/') {
@@ -1118,7 +1163,10 @@ async fn handle_http(first_byte: u8, client: TcpStream, core: Arc<ServerCore>) {
             let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
             return;
         }
-        let Some((mut remote, iface)) = core.open_balanced_connection_for(&targets, Some(&host)).await else {
+        let Some((mut remote, iface)) = core
+            .open_balanced_connection_with_app(&targets, Some(&host), app_name.as_deref())
+            .await
+        else {
             let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
             return;
         };
@@ -1128,7 +1176,8 @@ async fn handle_http(first_byte: u8, client: TcpStream, core: Arc<ServerCore>) {
             return;
         }
         iface.tx_bytes.fetch_add(req_out.len() as u64, Ordering::Relaxed);
-        core.pipe_bidirectional_for(client, remote, iface, &format!("{host}:{port}")).await;
+        let live_host = format_live_host(app_name.as_deref(), &host, port);
+        core.pipe_bidirectional_for(client, remote, iface, &live_host).await;
     }
 }
 
@@ -1976,5 +2025,36 @@ mod tests {
         ]);
         assert_eq!(added, vec!["USB 5G (10.42.0.2)"]);
         assert_eq!(core.interfaces.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn per_app_rule_matches_exe_names() {
+        let core = ServerCore::new(
+            &[
+                mk_cfg("127.0.0.1", "Wi-Fi", 2, None, true),
+                mk_cfg("127.0.0.2", "5G USB", 1, None, true),
+            ],
+            false,
+        );
+        *core.rules.lock().unwrap() = vec![
+            RoutingRule {
+                pattern: "obs64.exe".into(),
+                action: "pin".into(),
+                target_iface: Some("5G USB".into()),
+            },
+            RoutingRule {
+                pattern: "telemetry_svc.exe".into(),
+                action: "block".into(),
+                target_iface: None,
+            },
+        ];
+
+        let r1 = core.find_matching_rule(&["obs64.exe", "live.twitch.tv"]).unwrap();
+        let mut ord = core.next_interface_order();
+        assert!(core.apply_rule_order(&mut ord, r1));
+        assert_eq!(ord[0].label, "5G USB");
+
+        let r2 = core.find_matching_rule(&["telemetry_svc.exe", "example.com"]).unwrap();
+        assert!(!core.apply_rule_order(&mut ord, r2));
     }
 }
