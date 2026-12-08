@@ -335,16 +335,20 @@ mod imp {
             &format!("name={ADAPTER_NAME}"),
             "static", "198.18.0.1", "255.255.255.0",
         ])?;
+        let dns_list = core.dns_servers.lock().unwrap().clone();
+        let primary_dns = dns_list.first().map(String::as_str).unwrap_or("1.1.1.1");
         let _ = run_netsh(&[
             "interface", "ip", "set", "dns",
             &format!("name={ADAPTER_NAME}"),
-            "static", "1.1.1.1",
+            "static", primary_dns,
         ]);
-        let _ = run_netsh(&[
-            "interface", "ip", "add", "dns",
-            &format!("name={ADAPTER_NAME}"),
-            "8.8.8.8", "index=2",
-        ]);
+        if let Some(sec_dns) = dns_list.get(1) {
+            let _ = run_netsh(&[
+                "interface", "ip", "add", "dns",
+                &format!("name={ADAPTER_NAME}"),
+                sec_dns, "index=2",
+            ]);
+        }
 
         let session = Arc::new(
             adapter
@@ -433,16 +437,25 @@ mod imp {
                                 if should_bypass_tun(peer) || (peer.is_ipv6() && !c.has_ipv6_uplink()) {
                                     continue;
                                 }
+                                let src_port = tcp.local_addr().port();
                                 tokio::spawn(async move {
+                                    let app_name = crate::net::lookup_process_for_tcp_port(src_port);
                                     let domain = c.lookup_dns_host(&peer.ip());
                                     let rule_key = domain
                                         .as_deref()
                                         .map(|d| d.to_string())
                                         .unwrap_or_else(|| peer.ip().to_string());
-                                    let live_host = domain
-                                        .map(|d| format!("{d}:{}", peer.port()))
-                                        .unwrap_or_else(|| peer.to_string());
-                                    if let Some((remote, iface)) = c.open_balanced_connection_for(&[peer], Some(&rule_key)).await {
+                                    let host_disp = domain
+                                        .unwrap_or_else(|| peer.ip().to_string());
+                                    let live_host = crate::proxy::format_live_host(
+                                        app_name.as_deref(),
+                                        &host_disp,
+                                        peer.port(),
+                                    );
+                                    if let Some((remote, iface)) = c
+                                        .open_balanced_connection_with_app(&[peer], Some(&rule_key), app_name.as_deref())
+                                        .await
+                                    {
                                         c.pipe_bidirectional_for(tcp, remote, iface, &live_host).await;
                                     }
                                 });
@@ -478,17 +491,25 @@ mod imp {
         if peer.is_ipv6() && !core.has_ipv6_uplink() {
             return;
         }
+        let app_name = crate::net::lookup_process_for_udp_port(udp.local_addr().port());
         let domain = core.lookup_dns_host(&peer.ip());
         let rule_key = domain
             .as_deref()
             .map(|d| d.to_string())
             .unwrap_or_else(|| peer.ip().to_string());
-        let live_host = domain
-            .map(|d| format!("udp:{d}:{}", peer.port()))
-            .unwrap_or_else(|| format!("udp:{peer}"));
+        let host_disp = domain.unwrap_or_else(|| peer.ip().to_string());
+        let live_host = format!(
+            "udp:{}",
+            crate::proxy::format_live_host(app_name.as_deref(), &host_disp, peer.port())
+        );
 
-        let Some(iface) = core
-            .next_interface_order_for(Some(&rule_key))
+        let mut order = core.next_interface_order_for(Some(&rule_key));
+        if let Some(rule) = core.find_matching_rule(&[app_name.as_deref().unwrap_or(""), &rule_key]) {
+            if !core.apply_rule_order(&mut order, rule) {
+                return;
+            }
+        }
+        let Some(iface) = order
             .into_iter()
             .find(|i| i.bind_addr_for(peer).is_some())
         else {
@@ -605,5 +626,27 @@ mod tests {
         let (name, ips) = parse_dns_response_ips(&pkt).expect("valid dns");
         assert_eq!(name, "example.com");
         assert_eq!(ips, vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]);
+    }
+
+    #[test]
+    fn parse_dns_response_ips_handles_aaaa_and_malformed() {
+        assert!(should_bypass_tun("[fe80::1]:5353".parse().unwrap()));
+        assert!(parse_dns_response_ips(&[0u8; 4]).is_none());
+        // Query packet (QR = 0) should return None
+        let mut query = vec![0u8; 24];
+        query[5] = 1;
+        assert!(parse_dns_response_ips(&query).is_none());
+
+        // Minimal AAAA response for "v6.test" -> 2606:4700:4700::1111
+        let mut pkt = vec![
+            0xab, 0xcd, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+            2, b'v', b'6', 4, b't', b'e', b's', b't', 0,
+            0x00, 0x1c, 0x00, 0x01,
+            0xC0, 0x0C, 0x00, 0x1C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x10,
+        ];
+        pkt.extend_from_slice(&"2606:4700:4700::1111".parse::<Ipv6Addr>().unwrap().octets());
+        let (name, ips) = parse_dns_response_ips(&pkt).expect("valid aaaa");
+        assert_eq!(name, "v6.test");
+        assert_eq!(ips, vec![IpAddr::V6("2606:4700:4700::1111".parse().unwrap())]);
     }
 }

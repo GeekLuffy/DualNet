@@ -53,6 +53,8 @@ struct SavedConfig {
     strategy: String,
     #[serde(default)]
     rules: Vec<RoutingRule>,
+    #[serde(default)]
+    dns_servers: Option<String>,
     interfaces: HashMap<String, SavedAdapter>,
 }
 
@@ -71,6 +73,7 @@ impl Default for SavedConfig {
             download_dir: None,
             strategy: default_strategy(),
             rules: Vec::new(),
+            dns_servers: None,
             interfaces: HashMap::new(),
         }
     }
@@ -127,6 +130,7 @@ async fn start_proxy(
     sys_proxy: Option<bool>,
     strategy: Option<String>,
     rules: Option<Vec<RoutingRule>>,
+    dns_servers: Option<String>,
     config_state: Option<HashMap<String, SavedAdapter>>,
 ) -> Result<u16, String> {
     let aw = auto_weight.unwrap_or(false);
@@ -135,6 +139,7 @@ async fn start_proxy(
     let prev = load_config_file(&state.config_path);
     let strat = strategy.unwrap_or_else(|| prev.strategy.clone());
     let rule_list = rules.unwrap_or_else(|| prev.rules.clone());
+    let dns_str = dns_servers.or(prev.dns_servers).unwrap_or_else(|| "1.1.1.1, 8.8.8.8".into());
 
     if let Some(map) = &config_state {
         save_config_file(
@@ -148,6 +153,7 @@ async fn start_proxy(
                 download_dir: prev.download_dir,
                 strategy: strat.clone(),
                 rules: rule_list.clone(),
+                dns_servers: Some(dns_str.clone()),
                 interfaces: map.clone(),
             },
         );
@@ -162,6 +168,7 @@ async fn start_proxy(
 
     state.controller.set_strategy(&strat);
     state.controller.set_rules(rule_list);
+    state.controller.set_dns_servers(&dns_str);
     let actual_port = state.controller.start(interfaces, port, aw, tm, sp).await?;
     Ok(actual_port)
 }
@@ -181,11 +188,13 @@ fn update_config(
     download_dir: Option<String>,
     strategy: Option<String>,
     rules: Option<Vec<RoutingRule>>,
+    dns_servers: Option<String>,
     config_state: Option<HashMap<String, SavedAdapter>>,
 ) -> bool {
     let prev = load_config_file(&state.config_path);
     let strat = strategy.unwrap_or(prev.strategy);
     let rule_list = rules.unwrap_or(prev.rules);
+    let dns_str = dns_servers.or(prev.dns_servers).unwrap_or_else(|| "1.1.1.1, 8.8.8.8".into());
     save_config_file(
         &state.config_path,
         &SavedConfig {
@@ -197,11 +206,13 @@ fn update_config(
             download_dir: download_dir.or(prev.download_dir),
             strategy: strat.clone(),
             rules: rule_list.clone(),
+            dns_servers: Some(dns_str.clone()),
             interfaces: config_state.unwrap_or(prev.interfaces),
         },
     );
     state.controller.set_strategy(&strat);
     state.controller.set_rules(rule_list);
+    state.controller.set_dns_servers(&dns_str);
     state.controller.update_config(interfaces, auto_weight)
 }
 
@@ -375,6 +386,63 @@ async fn retry_download(
         .start_with_controller(url, dir, interfaces, Some(state.controller.clone()))
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct UpdateCheckResult {
+    has_update: bool,
+    current_version: String,
+    latest_version: String,
+    release_url: String,
+}
+
+fn parse_semver_tuple(v: &str) -> (u64, u64, u64) {
+    let clean = v.trim().trim_start_matches(['v', 'V']);
+    let mut parts = clean.split('.').map(|s| s.split('-').next().unwrap_or("0").parse::<u64>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn is_newer_version(current: &str, latest: &str) -> bool {
+    parse_semver_tuple(latest) > parse_semver_tuple(current)
+}
+
+#[tauri::command]
+async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let resp = client
+        .get("https://api.github.com/repos/GeekLuffy/DualNet/releases/latest")
+        .header("User-Agent", "DualNet")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Update check failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API returned {}", resp.status()));
+    }
+    let body = resp.text().await.map_err(|e| format!("Read failed: {e}"))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("Invalid JSON: {e}"))?;
+    let latest_raw = json["tag_name"].as_str().unwrap_or("").trim().to_string();
+    let release_url = json["html_url"]
+        .as_str()
+        .unwrap_or("https://github.com/GeekLuffy/DualNet/releases/latest")
+        .to_string();
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let latest = latest_raw.trim_start_matches(['v', 'V']).to_string();
+    let has_update = !latest.is_empty() && is_newer_version(&current, &latest);
+    Ok(UpdateCheckResult {
+        has_update,
+        current_version: current,
+        latest_version: if latest.is_empty() { env!("CARGO_PKG_VERSION").to_string() } else { latest },
+        release_url,
+    })
+}
+
 #[tauri::command]
 fn get_auto_start_status() -> bool {
     sysproxy::get_auto_start()
@@ -491,8 +559,22 @@ fn main() {
             clear_finished_downloads,
             retry_download,
             get_auto_start_status,
-            set_auto_start_status
+            set_auto_start_status,
+            check_for_updates
         ])
         .run(tauri::generate_context!())
         .expect("error while running DualNet");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_newer_version;
+
+    #[test]
+    fn semver_update_comparison_works() {
+        assert!(is_newer_version("2.1.0", "2.2.0"));
+        assert!(is_newer_version("2.1.0", "v2.1.1"));
+        assert!(!is_newer_version("2.2.0", "v2.1.0"));
+        assert!(!is_newer_version("2.1.0", "v2.1.0"));
+    }
 }

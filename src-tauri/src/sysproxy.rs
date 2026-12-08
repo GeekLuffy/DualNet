@@ -102,7 +102,7 @@ mod imp {
         ) {
             let enable: u32 = key.get_value("ProxyEnable").unwrap_or(0);
             let server: String = key.get_value("ProxyServer").unwrap_or_default();
-            if enable == 1 && server.starts_with("127.0.0.1:") {
+            if crate::sysproxy::should_clean_orphan_proxy(enable, &server) {
                 let _ = key.set_value("ProxyEnable", &0u32);
                 let _ = key.delete_value("ProxyServer");
                 notify_wininet();
@@ -152,7 +152,30 @@ mod imp {
     }
 }
 
+pub(crate) fn should_clean_orphan_proxy(enable: u32, server: &str) -> bool {
+    enable == 1 && server.starts_with("127.0.0.1:")
+}
+
 pub use imp::{
     cleanup_orphan_system_proxy, enable_system_proxy, get_auto_start, is_system_proxy_active,
     restore_system_proxy, set_auto_start,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orphan_proxy_detection_only_targets_loopback_enabled() {
+        assert!(should_clean_orphan_proxy(1, "127.0.0.1:1080"));
+        assert!(!should_clean_orphan_proxy(0, "127.0.0.1:1080"));
+        assert!(!should_clean_orphan_proxy(1, "proxy.corp.local:8080"));
+        assert!(!should_clean_orphan_proxy(1, ""));
+    }
+
+    #[test]
+    fn restore_without_previous_state_is_safe_noop() {
+        restore_system_proxy();
+        assert!(!is_system_proxy_active());
+    }
+}

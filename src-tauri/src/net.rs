@@ -374,3 +374,148 @@ pub async fn run_combined_speed_test(interfaces: Vec<(String, String)>) -> Speed
         links,
     }
 }
+
+#[cfg(target_os = "windows")]
+mod proc_lookup {
+    #[repr(C)]
+    struct MibTcpRowOwnerPid {
+        state: u32,
+        local_addr: u32,
+        local_port: u32,
+        remote_addr: u32,
+        remote_port: u32,
+        owning_pid: u32,
+    }
+
+    #[repr(C)]
+    struct MibUdpRowOwnerPid {
+        local_addr: u32,
+        local_port: u32,
+        owning_pid: u32,
+    }
+
+    #[link(name = "iphlpapi")]
+    extern "system" {
+        fn GetExtendedTcpTable(
+            p_tcp_table: *mut u8,
+            pdw_size: *mut u32,
+            b_order: i32,
+            ul_af: u32,
+            table_class: u32,
+            reserved: u32,
+        ) -> u32;
+        fn GetExtendedUdpTable(
+            p_udp_table: *mut u8,
+            pdw_size: *mut u32,
+            b_order: i32,
+            ul_af: u32,
+            table_class: u32,
+            reserved: u32,
+        ) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(desired_access: u32, inherit: i32, pid: u32) -> isize;
+        fn QueryFullProcessImageNameW(
+            process: isize,
+            flags: u32,
+            exe_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(h: isize) -> i32;
+    }
+
+    fn pid_to_exe_name(pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle == 0 {
+            return None;
+        }
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) };
+        unsafe { CloseHandle(handle) };
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        full.rsplit(['\\', '/']).next().map(|s| s.to_ascii_lowercase())
+    }
+
+    pub fn lookup_tcp(local_port: u16) -> Option<String> {
+        const AF_INET: u32 = 2;
+        const TCP_TABLE_OWNER_PID_ALL: u32 = 5;
+        let mut size: u32 = 0;
+        unsafe { GetExtendedTcpTable(std::ptr::null_mut(), &mut size, 0, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) };
+        if size < 4 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize + 64];
+        size = buf.len() as u32;
+        let rc = unsafe { GetExtendedTcpTable(buf.as_mut_ptr(), &mut size, 0, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) };
+        if rc != 0 {
+            return None;
+        }
+        let count = u32::from_ne_bytes(buf[..4].try_into().ok()?) as usize;
+        let row_sz = std::mem::size_of::<MibTcpRowOwnerPid>();
+        for i in 0..count {
+            let off = 4 + i * row_sz;
+            if off + row_sz > buf.len() {
+                break;
+            }
+            let row = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const MibTcpRowOwnerPid) };
+            let port = u16::from_be(row.local_port as u16);
+            if port == local_port {
+                return pid_to_exe_name(row.owning_pid);
+            }
+        }
+        None
+    }
+
+    pub fn lookup_udp(local_port: u16) -> Option<String> {
+        const AF_INET: u32 = 2;
+        const UDP_TABLE_OWNER_PID: u32 = 1;
+        let mut size: u32 = 0;
+        unsafe { GetExtendedUdpTable(std::ptr::null_mut(), &mut size, 0, AF_INET, UDP_TABLE_OWNER_PID, 0) };
+        if size < 4 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize + 64];
+        size = buf.len() as u32;
+        let rc = unsafe { GetExtendedUdpTable(buf.as_mut_ptr(), &mut size, 0, AF_INET, UDP_TABLE_OWNER_PID, 0) };
+        if rc != 0 {
+            return None;
+        }
+        let count = u32::from_ne_bytes(buf[..4].try_into().ok()?) as usize;
+        let row_sz = std::mem::size_of::<MibUdpRowOwnerPid>();
+        for i in 0..count {
+            let off = 4 + i * row_sz;
+            if off + row_sz > buf.len() {
+                break;
+            }
+            let row = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off) as *const MibUdpRowOwnerPid) };
+            let port = u16::from_be(row.local_port as u16);
+            if port == local_port {
+                return pid_to_exe_name(row.owning_pid);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub use proc_lookup::{lookup_tcp as lookup_process_for_tcp_port, lookup_udp as lookup_process_for_udp_port};
+
+#[cfg(not(target_os = "windows"))]
+pub fn lookup_process_for_tcp_port(_local_port: u16) -> Option<String> {
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn lookup_process_for_udp_port(_local_port: u16) -> Option<String> {
+    None
+}

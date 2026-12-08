@@ -86,6 +86,9 @@ DualNet runs natively in **Rust + Tokio** on your machine and binds outbound soc
    - **`DualNet_2.1.0_x64-setup.exe`** — Recommended Windows installer (NSIS)
    - **`DualNet_2.1.0_x64_en-US.msi`** — Windows MSI installer
    - **`DualNet.exe`** — Portable standalone executable
+   - **`SHA256SUMS.txt`** — Verify file integrity (`certutil -hashfile DualNet.exe SHA256`)
+
+> **Windows SmartScreen Note:** Releases are open-source and currently unsigned, so Windows may show *"Windows protected your PC"*. Click **More info → Run anyway** (or verify `SHA256SUMS.txt` / build from source below).
 2. Connect two independent internet uplinks (for example, Wi-Fi/Ethernet + phone via **USB Tethering** or Hotspot).
 3. Switch both connections **ON** in DualNet, pick **`ALL APPS (TUN)`** (for all apps) or **`SYSTEM`** (for browsers), and click **Start Engine**.
 4. To accelerate a single large file download across all connections, paste its direct URL into the **Downloads** tab.
