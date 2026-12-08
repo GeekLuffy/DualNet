@@ -13,7 +13,7 @@
 <h3>Combine Wi-Fi, 5G USB Tethering, and Ethernet into one faster, resilient connection — with zero VPS, zero cloud relays, and zero monthly fees.</h3>
 
 <p>
-  <a href="https://github.com/GeekLuffy/DualNet/releases/latest"><strong>Download v2.1.1</strong></a>
+  <a href="https://github.com/GeekLuffy/DualNet/releases/latest"><strong>Download v2.1.0</strong></a>
   &nbsp;·&nbsp;
   <a href="#how-it-works">How It Works</a>
   &nbsp;·&nbsp;
@@ -83,8 +83,8 @@ DualNet runs natively in **Rust + Tokio** on your machine and binds outbound soc
 ## Quick Start
 
 1. Download the latest release from [**GitHub Releases**](https://github.com/GeekLuffy/DualNet/releases/latest):
-   - **`DualNet_2.1.1_x64-setup.exe`** — Recommended Windows installer (NSIS)
-   - **`DualNet_2.1.1_x64_en-US.msi`** — Windows MSI installer
+   - **`DualNet_2.1.0_x64-setup.exe`** — Recommended Windows installer (NSIS)
+   - **`DualNet_2.1.0_x64_en-US.msi`** — Windows MSI installer
    - **`DualNet.exe`** — Portable standalone executable
 2. Connect two independent internet uplinks (for example, Wi-Fi/Ethernet + phone via **USB Tethering** or Hotspot).
 3. Switch both connections **ON** in DualNet, pick **`ALL APPS (TUN)`** (for all apps) or **`SYSTEM`** (for browsers), and click **Start Engine**.
