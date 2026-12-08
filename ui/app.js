@@ -938,6 +938,11 @@ function renderLiveConns() {
     : lastActiveConns;
   const lcc = document.getElementById("liveConnCount");
   if (lcc) lcc.textContent = conns.length;
+  const rnb = document.getElementById("rulesNavBadge");
+  if (rnb) {
+    rnb.style.display = lastActiveConns.length > 0 ? "inline-block" : "none";
+    rnb.textContent = String(lastActiveConns.length);
+  }
   const lcl = document.getElementById("liveConnList");
   if (!lcl) return;
   if (conns.length === 0) {
