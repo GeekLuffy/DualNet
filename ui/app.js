@@ -466,6 +466,14 @@ function renderNics(liveStats = []) {
   const map = {};
   for (const s of liveStats) map[s.name] = s;
   const list = document.getElementById("nicList");
+  if (!list) return;
+  if (detected.length === 0) {
+    list.innerHTML = `<div class="dl-empty" style="min-height:140px;padding:18px;">
+      <div style="font-weight:700;color:var(--text);">No Uplinks Detected</div>
+      <div>Plug in Wi-Fi, Ethernet, or 5G USB tethering, or click <strong>REFRESH</strong> above.</div>
+    </div>`;
+    return;
+  }
   list.innerHTML = "";
 
   detected.forEach((d, idx) => {

@@ -85,7 +85,12 @@
                 <button id="sBackup" style="flex:1;padding:2px 4px;font-size:9px;" onclick="setStrategy('backup')" title="Use primary highest-share connection only; use others only as backup">BACKUP</button>
               </div>
             </div>
-            <div id="nicList" class="rail-scroll"></div>
+            <div id="nicList" class="rail-scroll">
+              <div class="dl-empty" style="min-height:140px;padding:18px;">
+                <div style="font-weight:700;color:var(--text);">No Uplinks Detected</div>
+                <div>Plug in Wi-Fi, Ethernet, or 5G USB tethering, or click <strong>REFRESH</strong> above.</div>
+              </div>
+            </div>
           </aside>
 
           <main class="stage">
