@@ -247,6 +247,7 @@ async fn start_download(
     url: String,
     save_dir: Option<String>,
     interfaces: Vec<(String, String, u32)>,
+    streams: Option<u32>,
 ) -> Result<u64, String> {
     let dir = save_dir
         .filter(|s| !s.trim().is_empty())
@@ -255,7 +256,7 @@ async fn start_download(
         .unwrap_or_else(default_download_dir);
     state
         .downloads
-        .start_with_controller(url, dir, interfaces, Some(state.controller.clone()))
+        .start_with_streams(url, dir, interfaces, Some(state.controller.clone()), streams.unwrap_or(8))
 }
 
 #[tauri::command]

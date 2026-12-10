@@ -6,7 +6,7 @@ use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -53,6 +53,7 @@ struct DownloadTask {
     cancelled: AtomicBool,
     paused: AtomicBool,
     supports_range: AtomicBool,
+    max_streams: AtomicU32,
     final_url: Mutex<String>,
     remaining_ranges: Arc<Mutex<VecDeque<(u64, u64)>>>,
     segments: Mutex<Vec<Arc<SegmentState>>>,
@@ -231,6 +232,17 @@ impl DownloadManager {
         interfaces: Vec<(String, String, u32)>,
         controller: Option<Arc<ProxyController>>,
     ) -> Result<u64, String> {
+        self.start_with_streams(url, save_dir, interfaces, controller, 8)
+    }
+
+    pub fn start_with_streams(
+        &self,
+        url: String,
+        save_dir: PathBuf,
+        interfaces: Vec<(String, String, u32)>,
+        controller: Option<Arc<ProxyController>>,
+        max_streams: u32,
+    ) -> Result<u64, String> {
         if url.trim().is_empty() || (!url.starts_with("http://") && !url.starts_with("https://")) {
             return Err("Enter a valid http:// or https:// URL.".into());
         }
@@ -268,6 +280,7 @@ impl DownloadManager {
             cancelled: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             supports_range: AtomicBool::new(false),
+            max_streams: AtomicU32::new(max_streams.clamp(2, 16)),
             final_url: Mutex::new(url.clone()),
             remaining_ranges: Arc::new(Mutex::new(VecDeque::new())),
             segments: Mutex::new(segs),
@@ -329,9 +342,10 @@ async fn run_download_task(
     let _ = std::fs::create_dir_all(&save_dir);
 
     let probe_client = reqwest::Client::builder()
-        .user_agent("DualNet/2.0")
+        .user_agent("DualNet/2.2")
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::limited(8))
-        .connect_timeout(std::time::Duration::from_secs(10))
+        .connect_timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -420,10 +434,11 @@ async fn run_download_task(
         let seg = task.segments.lock().unwrap()[0].clone();
         let ip: IpAddr = interfaces[0].1.parse().map_err(|_| "Invalid local IP".to_string())?;
         let client = reqwest::Client::builder()
-            .user_agent("DualNet/2.0")
+            .user_agent("DualNet/2.2")
+            .no_proxy()
             .local_address(ip)
             .redirect(reqwest::redirect::Policy::limited(8))
-            .connect_timeout(std::time::Duration::from_secs(10))
+            .connect_timeout(std::time::Duration::from_secs(12))
             .build()
             .map_err(|e| format!("Client bind failed: {e}"))?;
         let resp = client.get(&final_url).send().await.map_err(|e| e.to_string())?;
@@ -450,8 +465,9 @@ async fn run_download_task(
         return Ok(());
     }
 
-    // Work-stealing range queue across all enabled uplinks (weighted worker counts)
-    let chunk_size: u64 = (total_bytes / 16).clamp(512 * 1024, 4 * 1024 * 1024);
+    // Work-stealing range queue across all enabled uplinks (IDM-style multi-stream)
+    let total_workers = task.max_streams.load(Ordering::Relaxed).clamp(2, 16) as u64;
+    let chunk_size: u64 = (total_bytes / (total_workers * 3)).clamp(256 * 1024, 2 * 1024 * 1024);
     {
         let mut queue = task.remaining_ranges.lock().unwrap();
         queue.clear();
@@ -491,12 +507,19 @@ async fn run_range_workers(
 ) -> Result<(), String> {
     let queue_arc = task.remaining_ranges.clone();
     let segs_snapshot = task.segments.lock().unwrap().clone();
+    let total_streams = task.max_streams.load(Ordering::Relaxed).clamp(2, 16) as usize;
+    let weight_sum: u32 = interfaces.iter().map(|(_, _, w)| (*w).max(1)).sum::<u32>().max(1);
     let mut worker_handles = Vec::new();
-    for ((_, ip_str, weight), seg) in interfaces.into_iter().zip(segs_snapshot.into_iter()) {
+    for (idx, ((_, ip_str, weight), seg)) in interfaces.iter().zip(segs_snapshot.iter()).enumerate() {
         let Ok(local_ip) = ip_str.parse::<IpAddr>() else {
             continue;
         };
-        let workers_for_link = weight.clamp(1, 4);
+        let share = ((total_streams as f64) * ((*weight).max(1) as f64 / weight_sum as f64)).round() as usize;
+        let workers_for_link = if idx == 0 {
+            share.max(1)
+        } else {
+            share.max(1)
+        }.min(total_streams);
         for _ in 0..workers_for_link {
             let q = queue_arc.clone();
             let f = file_arc.clone();
@@ -506,14 +529,16 @@ async fn run_range_workers(
             let ctrl_w = controller.clone();
             worker_handles.push(tokio::spawn(async move {
                 let client = reqwest::Client::builder()
-                    .user_agent("DualNet/2.0")
+                    .user_agent("DualNet/2.2")
+                    .no_proxy()
                     .local_address(local_ip)
                     .redirect(reqwest::redirect::Policy::limited(8))
-                    .connect_timeout(std::time::Duration::from_secs(10))
+                    .connect_timeout(std::time::Duration::from_secs(12))
                     .build()
                     .map_err(|e| e.to_string())?;
 
                 let mut retries = 0u32;
+                let mut write_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
                 loop {
                     if t.cancelled.load(Ordering::SeqCst) || t.paused.load(Ordering::SeqCst) {
                         return Ok::<(), String>(());
@@ -532,8 +557,8 @@ async fn run_range_workers(
                         Err(e) => {
                             q.lock().unwrap().push_front((start, end));
                             retries += 1;
-                            if retries <= 2 {
-                                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                            if retries <= 3 {
+                                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                                 continue;
                             }
                             return Err(e.to_string());
@@ -547,41 +572,64 @@ async fn run_range_workers(
 
                     let mut stream = resp.bytes_stream();
                     let mut offset = start;
+                    let mut buf_start = start;
+                    write_buf.clear();
                     let mut chunk_err = None;
-                    while let Some(chunk) = stream.next().await {
+                    loop {
                         if t.cancelled.load(Ordering::SeqCst) {
                             return Ok(());
                         }
                         if t.paused.load(Ordering::SeqCst) {
+                            if !write_buf.is_empty() {
+                                write_at(&f, buf_start, &write_buf)?;
+                                let wn = write_buf.len() as u64;
+                                offset += wn;
+                                write_buf.clear();
+                            }
                             if offset <= end {
                                 q.lock().unwrap().push_front((offset, end));
                             }
                             return Ok(());
                         }
-                        match chunk {
-                            Ok(bytes) => {
-                                write_at(&f, offset, &bytes)?;
+                        match tokio::time::timeout(std::time::Duration::from_secs(12), stream.next()).await {
+                            Ok(Some(Ok(bytes))) => {
                                 let n = bytes.len() as u64;
-                                offset += n;
+                                write_buf.extend_from_slice(&bytes);
                                 s.bytes.fetch_add(n, Ordering::Relaxed);
                                 t.downloaded_bytes.fetch_add(n, Ordering::Relaxed);
                                 if let Some(ctrl) = &ctrl_w {
                                     ctrl.record_external_rx(&s.ip, n);
                                 }
+                                if write_buf.len() >= 256 * 1024 {
+                                    write_at(&f, buf_start, &write_buf)?;
+                                    offset += write_buf.len() as u64;
+                                    buf_start = offset;
+                                    write_buf.clear();
+                                }
                             }
-                            Err(e) => {
+                            Ok(Some(Err(e))) => {
                                 chunk_err = Some(e.to_string());
                                 break;
                             }
+                            Ok(None) => break,
+                            Err(_) => {
+                                chunk_err = Some("Stream stalled (12s timeout)".into());
+                                break;
+                            }
                         }
+                    }
+                    if !write_buf.is_empty() {
+                        write_at(&f, buf_start, &write_buf)?;
+                        offset += write_buf.len() as u64;
+                        write_buf.clear();
                     }
                     if let Some(err) = chunk_err {
                         if offset <= end {
                             q.lock().unwrap().push_front((offset, end));
                         }
                         retries += 1;
-                        if retries <= 2 {
-                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        if retries <= 3 {
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                             continue;
                         }
                         return Err(err);
