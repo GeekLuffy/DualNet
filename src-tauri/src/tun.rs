@@ -121,7 +121,6 @@ mod imp {
     use super::*;
     use crate::net::bind_udp_bound;
     use ipstack::{IpStack, IpStackConfig, IpStackStream};
-    use std::collections::VecDeque;
     use std::ffi::OsStr;
     use std::io;
     use std::net::SocketAddr;
@@ -194,7 +193,8 @@ mod imp {
 
     struct WintunDevice {
         rx: mpsc::UnboundedReceiver<Vec<u8>>,
-        pending: VecDeque<u8>,
+        pending: Vec<u8>,
+        pos: usize,
         session: Arc<wintun::Session>,
     }
 
@@ -204,19 +204,19 @@ mod imp {
             cx: &mut Context<'_>,
             buf: &mut ReadBuf<'_>,
         ) -> Poll<io::Result<()>> {
-            if self.pending.is_empty() {
+            if self.pos >= self.pending.len() {
+                self.pending.clear();
+                self.pos = 0;
                 match self.rx.poll_recv(cx) {
-                    Poll::Ready(Some(pkt)) => self.pending.extend(pkt),
+                    Poll::Ready(Some(pkt)) => self.pending = pkt,
                     Poll::Ready(None) => return Poll::Ready(Ok(())),
                     Poll::Pending => return Poll::Pending,
                 }
             }
-            let take = buf.remaining().min(self.pending.len());
-            let mut tmp = vec![0u8; take];
-            for b in tmp.iter_mut() {
-                *b = self.pending.pop_front().unwrap();
-            }
-            buf.put_slice(&tmp);
+            let avail = &self.pending[self.pos..];
+            let take = buf.remaining().min(avail.len());
+            buf.put_slice(&avail[..take]);
+            self.pos += take;
             Poll::Ready(Ok(()))
         }
     }
@@ -350,11 +350,22 @@ mod imp {
             ]);
         }
 
-        let session = Arc::new(
-            adapter
-                .start_session(wintun::MAX_RING_CAPACITY)
-                .map_err(|e| format!("Failed to start Wintun session: {e}"))?,
-        );
+        const TUN_RING_BYTES: u32 = 0x0040_0000; // 4 MB ring (saves 60 MB vs MAX_RING_CAPACITY)
+        let mut session_res = adapter.start_session(TUN_RING_BYTES);
+        for _ in 0..4 {
+            if session_res.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+            session_res = adapter.start_session(TUN_RING_BYTES);
+        }
+        let session = Arc::new(match session_res {
+            Ok(s) => s,
+            Err(_) => {
+                drop(adapter);
+                return Err("Failed to start Wintun session (previous session still closing, or another DualNet instance is running in tray).".into());
+            }
+        });
 
         // Add split default routes (0.0.0.0/1 and 128.0.0.0/1) via the DualNet adapter
         let idx_s = if_idx.to_string();
@@ -406,7 +417,8 @@ mod imp {
 
         let device = WintunDevice {
             rx: pkt_rx,
-            pending: VecDeque::new(),
+            pending: Vec::new(),
+            pos: 0,
             session: session.clone(),
         };
 
@@ -530,8 +542,8 @@ mod imp {
         iface.total_conns.fetch_add(1, Ordering::Relaxed);
         let (conn_id, conn_rx, conn_tx) = core.insert_live_conn(&live_host, &iface.label);
 
-        let mut up_buf = vec![0u8; 65535];
-        let mut dn_buf = vec![0u8; 65535];
+        let mut up_buf = vec![0u8; 16_384];
+        let mut dn_buf = vec![0u8; 16_384];
         loop {
             tokio::select! {
                 _ = core.reset_notify.notified() => break,
