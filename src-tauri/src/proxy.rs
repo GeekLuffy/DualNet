@@ -724,7 +724,7 @@ impl ServerCore {
 
         let core_ref = self;
         let tx_fut = async {
-            let mut buf = vec![0u8; 262_144];
+            let mut buf = vec![0u8; 65_536];
             loop {
                 let n = tokio::time::timeout(IDLE_TIMEOUT, cr.read(&mut buf)).await.ok()?.ok()?;
                 if n == 0 {
@@ -742,7 +742,7 @@ impl ServerCore {
         };
 
         let rx_fut = async {
-            let mut buf = vec![0u8; 262_144];
+            let mut buf = vec![0u8; 65_536];
             loop {
                 let n = tokio::time::timeout(IDLE_TIMEOUT, rr.read(&mut buf)).await.ok()?.ok()?;
                 if n == 0 {
@@ -1398,13 +1398,13 @@ impl ProxyController {
 
     pub fn stop(&self) {
         restore_system_proxy();
-        *self.tun_handle.lock().unwrap() = None;
         self.tun_mode.store(false, Ordering::SeqCst);
         if self.running.swap(false, Ordering::SeqCst) {
             if let Some(core) = self.core.lock().unwrap().take() {
                 core.shutdown.notify_waiters();
             }
         }
+        *self.tun_handle.lock().unwrap() = None;
     }
 
     pub fn update_config(&self, configs: Vec<InterfaceConfigInput>, auto_weight: Option<bool>) -> bool {
@@ -1613,12 +1613,14 @@ impl ProxyController {
 
         let auto_weight = core.auto_weight.load(Ordering::Relaxed);
         if auto_weight && (total_rx_mbps + total_tx_mbps) > 0.5 {
-            let max_rate = list
+            let active_rates: Vec<f64> = list
                 .iter()
                 .filter(|i| i.enabled && i.online && !i.cap_reached && i.cooldown_sec == 0.0)
                 .map(|i| i.rx_mbps + i.tx_mbps)
-                .fold(0.0_f64, f64::max);
-            if max_rate > 0.2 {
+                .filter(|&r| r > 0.25)
+                .collect();
+            let max_rate = active_rates.iter().copied().fold(0.0_f64, f64::max);
+            if active_rates.len() >= 2 && max_rate > 0.5 {
                 let mut changed = false;
                 let ifaces_guard = core.interfaces.lock().unwrap();
                 for (snap, state) in list.iter_mut().zip(ifaces_guard.iter()) {
@@ -1626,9 +1628,16 @@ impl ProxyController {
                         continue;
                     }
                     let rate = snap.rx_mbps + snap.tx_mbps;
-                    let target_w = (1.0 + (rate / max_rate) * 4.0).round().clamp(1.0, 5.0) as u32;
-                    if state.weight.swap(target_w, Ordering::Relaxed) != target_w {
-                        snap.weight = target_w;
+                    if rate <= 0.1 {
+                        continue;
+                    }
+                    let ideal = (2.0 + (rate / max_rate) * 3.0).round().clamp(2.0, 5.0) as u32;
+                    let cur = state.weight.load(Ordering::Relaxed).clamp(1, 5);
+                    let next_w = if ideal > cur { cur + 1 } else if ideal < cur { cur - 1 } else { cur };
+                    if next_w != cur {
+                        state.weight.store(next_w, Ordering::Relaxed);
+                        state.saved_weight.store(next_w, Ordering::Relaxed);
+                        snap.weight = next_w;
                         changed = true;
                     }
                 }

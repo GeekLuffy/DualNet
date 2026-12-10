@@ -116,29 +116,64 @@ pub fn detect_interfaces() -> Vec<DetectedInterface> {
 }
 
 #[cfg(target_os = "windows")]
+static IFACE_IDX_CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<IpAddr, u32>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "windows")]
+fn refresh_iface_idx_cache() -> HashMap<IpAddr, u32> {
+    let mut map = HashMap::new();
+    if let Ok(ifaces) = NetworkInterface::show() {
+        for iface in ifaces {
+            for addr in iface.addr {
+                map.insert(addr.ip(), iface.index);
+            }
+        }
+    }
+    let lock = IFACE_IDX_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    *lock.lock().unwrap() = map.clone();
+    map
+}
+
+#[cfg(target_os = "windows")]
 pub fn bind_unicast_if_for_ip(sock: &Socket, local_ip: IpAddr) {
     use std::os::windows::io::AsRawSocket;
     #[link(name = "ws2_32")]
     extern "system" {
         fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
     }
-    if let IpAddr::V4(v4) = local_ip {
-        let ip_s = v4.to_string();
-        if let Ok(ifaces) = NetworkInterface::show() {
-            for iface in ifaces {
-                if iface.addr.iter().any(|a| matches!(a, Addr::V4(x) if x.ip.to_string() == ip_s)) {
-                    let val = iface.index.to_be();
-                    unsafe {
-                        setsockopt(
-                            sock.as_raw_socket() as usize,
-                            0,  // IPPROTO_IP
-                            31, // IP_UNICAST_IF
-                            &val as *const u32 as *const u8,
-                            4,
-                        );
-                    }
-                    break;
-                }
+    let cached = IFACE_IDX_CACHE
+        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap()
+        .get(&local_ip)
+        .copied();
+    let if_idx = cached.or_else(|| refresh_iface_idx_cache().get(&local_ip).copied());
+    let Some(idx) = if_idx else {
+        return;
+    };
+    match local_ip {
+        IpAddr::V4(_) => {
+            let val = idx.to_be();
+            unsafe {
+                setsockopt(
+                    sock.as_raw_socket() as usize,
+                    0,  // IPPROTO_IP
+                    31, // IP_UNICAST_IF (network byte order)
+                    &val as *const u32 as *const u8,
+                    4,
+                );
+            }
+        }
+        IpAddr::V6(_) => {
+            let val = idx;
+            unsafe {
+                setsockopt(
+                    sock.as_raw_socket() as usize,
+                    41, // IPPROTO_IPV6
+                    31, // IPV6_UNICAST_IF (host byte order)
+                    &val as *const u32 as *const u8,
+                    4,
+                );
             }
         }
     }
