@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/hero.svg?v=3" alt="DualNet — Multi-WAN Connection Combiner" width="100%"/>
+<img src="docs/hero.svg?v=4" alt="DualNet — Multi-WAN Connection Combiner" width="100%"/>
 
 <br/><br/>
 
