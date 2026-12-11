@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -22,8 +22,8 @@
           <button id="mSys" onclick="setRouteMode('sys')" title="Automatically routes Chrome, Edge & Windows HTTP apps">SYSTEM</button>
           <button id="mTun" onclick="setRouteMode('tun')" title="Routes all PC apps (Telegram, Steam, games) — requires Windows Admin">ALL APPS (TUN)</button>
         </div>
-        <span id="endpointChip" class="endpoint" onclick="copyEndpoint(this)" title="Click to copy">127.0.0.1:<span id="chipPort">1080</span></span>
-        <input id="portInput" class="port-in" type="number" value="1080" min="1024" max="65535" onchange="syncPorts()" />
+        <span id="endpointChip" class="endpoint" onclick="copyEndpoint(this)" title="Click to copy proxy address (change port in Settings)">127.0.0.1:<span id="chipPort">1080</span></span>
+        <input id="portInput" type="hidden" value="1080" />
         <button id="toggleBtn" class="btn-go" onclick="toggleProxy()">Start Engine</button>
       </div>
 
@@ -68,12 +68,12 @@
       <div class="pages">
         <div id="page-overview" class="page active">
           <aside class="rail">
-            <div class="sec-head">
-              <span title="Detected network adapters on this PC">CONNECTIONS (<span id="nicCount">0</span>)</span>
-              <div style="display:flex;gap:4px;">
-                <button class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="pingAll()" title="Test latency & public IP on all enabled connections">TEST ALL</button>
-                <button class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="loadInterfaces()" title="Rescan network adapters">REFRESH</button>
-                <button id="autoBtn" class="btn-flat" style="padding:2px 6px;font-size:9px;font-family:var(--mono);" onclick="toggleAutoWeight()" title="Automatically balance speed share from live throughput">AUTO-BAL: OFF</button>
+            <div class="sec-head" style="padding:9px 12px;">
+              <span title="Detected network adapters on this PC">UPLINKS (<span id="nicCount">0</span>)</span>
+              <div style="display:flex;gap:5px;">
+                <button class="btn-flat" style="padding:3px 7px;font-size:9px;font-family:var(--mono);" onclick="pingAll()" title="Test latency & public IP on all enabled connections">TEST ALL</button>
+                <button class="btn-flat" style="padding:3px 7px;font-size:9px;font-family:var(--mono);" onclick="loadInterfaces()" title="Rescan network adapters">REFRESH</button>
+                <button id="autoBtn" class="btn-flat" style="padding:3px 7px;font-size:9px;font-family:var(--mono);" onclick="toggleAutoWeight()" title="Automatically balance speed share from live throughput">AUTO: OFF</button>
               </div>
             </div>
             <div class="sec-head" style="padding:6px 10px;">
@@ -183,9 +183,16 @@
                   <div style="display:flex;align-items:center;gap:8px;">
                     <span style="font-family:var(--mono);font-size:11px;color:var(--muted);">SAVE TO:</span>
                     <input id="dlDir" class="dl-in" type="text" placeholder="Default: ~/Downloads/DualNet" onchange="syncDlDirLabel();pushUpdate()" style="padding:4px 8px;font-size:11px;color:var(--muted);" />
+                    <span style="font-family:var(--mono);font-size:10.5px;color:var(--muted);white-space:nowrap;" title="Parallel HTTP Range connections across active uplinks">STREAMS:</span>
+                    <div class="seg" style="flex-shrink:0;">
+                      <button id="dlS4" onclick="setDlStreams(4)">4</button>
+                      <button id="dlS8" class="active" onclick="setDlStreams(8)">8</button>
+                      <button id="dlS16" onclick="setDlStreams(16)">16</button>
+                    </div>
                     <button class="btn-flat" style="padding:5px 10px;min-width:96px;" onclick="pickDlFolder()">Browse...</button>
                   </div>
                 </div>
+                <div id="dlSummary" class="dl-summary" style="display:none;"></div>
                 <div id="dlList" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;"></div>
               </div>
             </section>
@@ -197,8 +204,11 @@
             <section class="card">
               <div class="sec-head">
                 <span>LIVE ACTIVE CONNECTIONS (<span id="liveConnCount">0</span>)</span>
-                <div style="display:flex;align-items:center;gap:8px;">
-                  <span style="font-size:10px;color:var(--muted);">Real-time sockets &amp; tunnels</span>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <div class="seg">
+                    <button id="liveGrpBtn" class="active" onclick="setLiveGroup(true)">Grouped</button>
+                    <button id="liveRawBtn" onclick="setLiveGroup(false)">Raw</button>
+                  </div>
                   <button class="btn-flat" style="padding:2px 8px;font-size:9px;font-family:var(--mono);" onclick="resetActiveConns()" title="Close active tunnels so apps immediately reconnect across current uplinks">Reset Connections</button>
                 </div>
               </div>
@@ -206,7 +216,10 @@
                 <input id="connFilter" class="dl-in" type="text" placeholder="Filter host or connection (e.g. google, Wi-Fi)..." oninput="renderLiveConns()" style="width:100%;padding:5px 8px;font-size:11px;" />
               </div>
               <div id="liveConnList" class="card-body" style="display:flex;flex-direction:column;gap:5px;">
-                <div style="font-family:var(--mono);font-size:11px;color:var(--muted);">No active connections yet. Start the engine and browse or download to see live routing.</div>
+                <div class="dl-empty" style="min-height:130px;">
+                  <div style="font-weight:700;color:var(--text);">No Active Connections</div>
+                  <div>Start the engine and browse or download to inspect live routing.</div>
+                </div>
               </div>
             </section>
 
@@ -282,82 +295,243 @@
         <div id="page-settings" class="page">
           <div class="panel-wrap" style="overflow-y:auto;">
             <div class="set-grid">
-              <section class="set-card">
-                <div class="sec-head"><span>ENGINE &amp; NETWORK</span></div>
-                <div class="set-row">
-                  <div><div class="set-lbl">Auto-Connect on Launch</div><div class="set-sub">Automatically start routing when DualNet opens</div></div>
-                  <button id="autoConnBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleAutoConn()">OFF</button>
-                </div>
-                <div class="set-row">
-                  <div><div class="set-lbl">Launch on Windows Boot</div><div class="set-sub">Start DualNet minimized to system tray</div></div>
-                  <button id="bootBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleBoot()">OFF</button>
-                </div>
-                <div class="set-row">
-                  <div><div class="set-lbl">Local Proxy Port</div><div class="set-sub">SOCKS5 &amp; HTTP port (stop engine to edit)</div></div>
-                  <input id="setPortInput" class="port-in" type="number" value="1080" min="1024" max="65535" onchange="document.getElementById('portInput').value=this.value;syncPorts()" />
-                </div>
-                <div class="set-row">
-                  <div>
-                    <div class="set-lbl">TUN DNS Servers</div>
-                    <div class="set-sub" id="setDnsSub">Primary/secondary IPv4 DNS for ALL APPS (TUN)</div>
-                    <div class="chip-row">
-                      <button class="chip-btn" onclick="setDnsPreset('1.1.1.1, 8.8.8.8')">Cloudflare</button>
-                      <button class="chip-btn" onclick="setDnsPreset('8.8.8.8, 8.8.4.4')">Google</button>
-                      <button class="chip-btn" onclick="setDnsPreset('9.9.9.9, 149.112.112.112')">Quad9</button>
-                      <button class="chip-btn" onclick="setDnsPreset('192.168.1.1')">Router</button>
+              <div class="set-col">
+                <section class="set-card">
+                  <div class="sec-head"><span>ENGINE &amp; NETWORK</span></div>
+                  <div class="set-row">
+                    <div><div class="set-lbl">Auto-Connect on Launch</div><div class="set-sub">Automatically start routing when DualNet opens</div></div>
+                    <button id="autoConnBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleAutoConn()">OFF</button>
+                  </div>
+                  <div class="set-row">
+                    <div><div class="set-lbl">Launch on Windows Boot</div><div class="set-sub">Start DualNet minimized to system tray</div></div>
+                    <button id="bootBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleBoot()">OFF</button>
+                  </div>
+                  <div class="set-row">
+                    <div><div class="set-lbl">Local Proxy Port</div><div class="set-sub">SOCKS5 &amp; HTTP port (stop engine to edit)</div></div>
+                    <input id="setPortInput" class="port-in" type="number" value="1080" min="1024" max="65535" onchange="document.getElementById('portInput').value=this.value;syncPorts()" />
+                  </div>
+                  <div class="set-row">
+                    <div>
+                      <div class="set-lbl">TUN DNS Servers</div>
+                      <div class="set-sub" id="setDnsSub">Primary/secondary IPv4 DNS for ALL APPS (TUN)</div>
+                      <div class="chip-row">
+                        <button class="chip-btn" onclick="setDnsPreset('1.1.1.1, 8.8.8.8')">Cloudflare</button>
+                        <button class="chip-btn" onclick="setDnsPreset('8.8.8.8, 8.8.4.4')">Google</button>
+                        <button class="chip-btn" onclick="setDnsPreset('9.9.9.9, 149.112.112.112')">Quad9</button>
+                        <button class="chip-btn" onclick="setDnsPreset('192.168.1.1')">Router</button>
+                      </div>
+                    </div>
+                    <input id="setDnsInput" class="dl-in" type="text" value="1.1.1.1, 8.8.8.8" placeholder="1.1.1.1, 8.8.8.8" onchange="pushUpdate()" style="flex:0 0 165px;width:165px;padding:4px 8px;font-size:11px;font-family:var(--mono);text-align:right;" />
+                  </div>
+                  <div class="set-row">
+                    <div><div class="set-lbl">Privacy Mask (HIDE IP)</div><div class="set-sub">Mask local and public IP addresses in the UI</div></div>
+                    <button id="hideIpBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleHideIp()">OFF</button>
+                  </div>
+                </section>
+
+                <section class="set-card">
+                  <div class="sec-head"><span>DOWNLOADS &amp; STORAGE</span></div>
+                  <div class="set-row">
+                    <div><div class="set-lbl">Downloads Save Folder</div><div class="set-sub" id="setDlSub">Default: ~/Downloads/DualNet</div></div>
+                    <div style="display:flex;gap:6px;flex-shrink:0;">
+                      <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="pickDlFolder()">Browse...</button>
+                      <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="openDlFolder()">Open</button>
                     </div>
                   </div>
-                  <input id="setDnsInput" class="dl-in" type="text" value="1.1.1.1, 8.8.8.8" placeholder="1.1.1.1, 8.8.8.8" onchange="pushUpdate()" style="width:155px;padding:4px 8px;font-size:11px;font-family:var(--mono);" />
-                </div>
-              </section>
+                  <div class="set-row">
+                    <div><div class="set-lbl">Clipboard Watch</div><div class="set-sub">Auto-grab copied .zip/.iso/.exe URLs on focus</div></div>
+                    <button id="setClipBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleClipWatch()">OFF</button>
+                  </div>
+                </section>
+              </div>
 
-              <section class="set-card">
-                <div class="sec-head"><span>PRIVACY &amp; APPEARANCE</span></div>
-                <div class="set-row">
-                  <div><div class="set-lbl">Privacy Mask (HIDE IP)</div><div class="set-sub">Mask local and public IP addresses in the UI</div></div>
-                  <button id="hideIpBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleHideIp()">OFF</button>
+              <div class="set-col">
+                <section class="set-card">
+                  <div class="sec-head"><span>APPEARANCE &amp; PERSONALIZATION</span></div>
+                <div class="set-row" style="align-items:flex-start;">
+                  <div><div class="set-lbl">Theme</div><div class="set-sub">Match Windows or pick Dark / Light</div></div>
+                  <div class="theme-cards">
+                    <button id="th-system" class="theme-card" onclick="setThemeMode('system')" title="Follow Windows Dark/Light setting">
+                      <svg viewBox="0 0 72 46" aria-hidden="true">
+                        <defs><clipPath id="halfClip"><path d="M72 0V46H24z"/></clipPath></defs>
+                        <rect width="72" height="46" rx="4" fill="#f3f5f8"/>
+                        <rect x="6" y="7" width="60" height="32" rx="3" fill="#ffffff" stroke="#cbd5e1"/>
+                        <rect x="9" y="13" width="12" height="20" rx="2" fill="#e9eef4"/>
+                        <rect x="25" y="13" width="34" height="4" rx="1.5" fill="#cbd5e1"/>
+                        <g clip-path="url(#halfClip)">
+                          <rect width="72" height="46" rx="4" fill="#050507"/>
+                          <rect x="6" y="7" width="60" height="32" rx="3" fill="#0b0c10" stroke="#2f3646"/>
+                          <rect x="25" y="13" width="34" height="4" rx="1.5" fill="#2f3646"/>
+                          <rect x="25" y="21" width="24" height="4" rx="1.5" fill="#10b981"/>
+                        </g>
+                      </svg>
+                      <span>System</span>
+                    </button>
+                    <button id="th-light" class="theme-card" onclick="setThemeMode('light')" title="Light theme">
+                      <svg viewBox="0 0 72 46" aria-hidden="true">
+                        <rect width="72" height="46" rx="4" fill="#f3f5f8"/>
+                        <rect x="6" y="7" width="60" height="32" rx="3" fill="#ffffff" stroke="#cbd5e1"/>
+                        <rect x="9" y="13" width="12" height="20" rx="2" fill="#e9eef4"/>
+                        <rect x="25" y="13" width="34" height="4" rx="1.5" fill="#cbd5e1"/>
+                        <rect x="25" y="21" width="24" height="4" rx="1.5" fill="#059669"/>
+                      </svg>
+                      <span>Light</span>
+                    </button>
+                    <button id="th-dark" class="theme-card" onclick="setThemeMode('dark')" title="Dark theme">
+                      <svg viewBox="0 0 72 46" aria-hidden="true">
+                        <rect width="72" height="46" rx="4" fill="#050507"/>
+                        <rect x="6" y="7" width="60" height="32" rx="3" fill="#0b0c10" stroke="#2f3646"/>
+                        <rect x="9" y="13" width="12" height="20" rx="2" fill="#11131a"/>
+                        <rect x="25" y="13" width="34" height="4" rx="1.5" fill="#2f3646"/>
+                        <rect x="25" y="21" width="24" height="4" rx="1.5" fill="#10b981"/>
+                      </svg>
+                      <span>Dark</span>
+                    </button>
+                  </div>
                 </div>
                 <div class="set-row">
-                  <div><div class="set-lbl">Appearance Theme</div><div class="set-sub">Switch between Dark and Light interface</div></div>
-                  <button id="themeBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleTheme()">DARK</button>
+                  <div><div class="set-lbl">Accent Color</div><div class="set-sub">Customize active highlights &amp; primary series</div></div>
+                  <div class="swatches">
+                    <button class="swatch" data-accent="#10b981" style="background:#10b981;" onclick="setAccent('#10b981','#059669')" title="Emerald"></button>
+                    <button class="swatch" data-accent="#3b82f6" style="background:#3b82f6;" onclick="setAccent('#3b82f6','#2563eb')" title="Cobalt"></button>
+                    <button class="swatch" data-accent="#06b6d4" style="background:#06b6d4;" onclick="setAccent('#06b6d4','#0891b2')" title="Cyan"></button>
+                    <button class="swatch" data-accent="#8b5cf6" style="background:#8b5cf6;" onclick="setAccent('#8b5cf6','#7c3aed')" title="Violet"></button>
+                    <button class="swatch" data-accent="#f59e0b" style="background:#f59e0b;" onclick="setAccent('#f59e0b','#d97706')" title="Amber"></button>
+                    <button class="swatch" data-accent="#f43f5e" style="background:#f43f5e;" onclick="setAccent('#f43f5e','#e11d48')" title="Rose"></button>
+                  </div>
                 </div>
                 <div class="set-row">
-                  <div><div class="set-lbl">Quick Start Guide</div><div class="set-sub">Show the 3-step setup banner on Overview</div></div>
-                  <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="showGuide()">Show Again</button>
+                  <div><div class="set-lbl">Text Size</div><div class="set-sub">Scale labels and telemetry readability</div></div>
+                  <div class="seg">
+                    <button id="fs-sm" onclick="setTextSize('sm')">Small</button>
+                    <button id="fs-md" class="active" onclick="setTextSize('md')">Medium</button>
+                    <button id="fs-lg" onclick="setTextSize('lg')">Large</button>
+                  </div>
                 </div>
-              </section>
-
-              <section class="set-card">
-                <div class="sec-head"><span>DOWNLOADS &amp; STORAGE</span></div>
                 <div class="set-row">
-                  <div><div class="set-lbl">Downloads Save Folder</div><div class="set-sub" id="setDlSub">Default: ~/Downloads/DualNet</div></div>
+                  <div><div class="set-lbl">Interface Font</div><div class="set-sub">System sans, clean geometric, or monospace</div></div>
+                  <div class="seg">
+                    <button id="ff-sys" class="active" onclick="setFontStyle('sys')">System</button>
+                    <button id="ff-clean" onclick="setFontStyle('clean')">Clean</button>
+                    <button id="ff-mono" onclick="setFontStyle('mono')">Mono</button>
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div><div class="set-lbl">Corner Style</div><div class="set-sub">Adjust card and panel roundness</div></div>
+                  <div class="seg">
+                    <button id="rad-sharp" onclick="setCornerRadius('sharp')">Sharp</button>
+                    <button id="rad-round" class="active" onclick="setCornerRadius('round')">Rounded</button>
+                    <button id="rad-soft" onclick="setCornerRadius('soft')">Soft</button>
+                  </div>
+                </div>
+                <div class="set-row">
+                  <div><div class="set-lbl">Layout Density &amp; Motion</div><div class="set-sub">Compact spacing or reduced animations</div></div>
                   <div style="display:flex;gap:6px;">
-                    <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="pickDlFolder()">Browse...</button>
-                    <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="openDlFolder()">Open</button>
+                    <div class="seg">
+                      <button id="den-default" class="active" onclick="setDensity('default')">Cozy</button>
+                      <button id="den-compact" onclick="setDensity('compact')">Compact</button>
+                    </div>
+                    <button id="motionBtn" class="btn-flat" style="padding:3px 9px;font-size:10px;font-family:var(--mono);" onclick="toggleMotion()">SMOOTH</button>
                   </div>
                 </div>
-                <div class="set-row">
-                  <div><div class="set-lbl">Clipboard Watch</div><div class="set-sub">Auto-grab copied .zip/.iso/.exe URLs on focus</div></div>
-                  <button id="setClipBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleClipWatch()">OFF</button>
-                </div>
-              </section>
+                </section>
 
-              <section class="set-card">
-                <div class="sec-head"><span>ABOUT &amp; UPDATES</span></div>
-                <div class="set-row">
-                  <div><div class="set-lbl">About DualNet</div><div class="set-sub" id="updateStatus">v2.2.0 — Zero-VPS Multi-WAN Load Balancer &amp; Downloader</div></div>
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <span style="font-family:var(--mono);font-size:10px;color:var(--emerald);font-weight:700;">v2.2.0</span>
-                    <button id="checkUpdateBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);white-space:nowrap;" onclick="checkUpdates(true)">Check Updates</button>
+                <section class="set-card">
+                  <div class="sec-head"><span>ABOUT &amp; DIAGNOSTICS</span></div>
+                  <div class="set-row">
+                    <div><div class="set-lbl">Quick Start &amp; Tour</div><div class="set-sub">Replay setup banner or interactive tour</div></div>
+                    <div style="display:flex;gap:6px;flex-shrink:0;">
+                      <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="showGuide()">Show Banner</button>
+                      <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="openOnboarding(true)">Product Tour</button>
+                    </div>
                   </div>
-                </div>
-                <div class="set-row">
-                  <div><div class="set-lbl">Reset UI Preferences</div><div class="set-sub">Restore default theme, guide, and collapsed panels</div></div>
-                  <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="resetUiDefaults()">Reset</button>
-                </div>
-              </section>
+                  <div class="set-row">
+                    <div><div class="set-lbl">About DualNet</div><div class="set-sub" id="updateStatus">v2.2.0 — Zero-VPS Multi-WAN Load Balancer &amp; Downloader</div></div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                      <span style="font-family:var(--mono);font-size:10px;color:var(--emerald);font-weight:700;">v2.2.0</span>
+                      <button id="checkUpdateBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);white-space:nowrap;" onclick="checkUpdates(true)">Check Updates</button>
+                    </div>
+                  </div>
+                  <div class="set-row">
+                    <div><div class="set-lbl">Reset UI Preferences</div><div class="set-sub">Restore default theme, guide, and customizations</div></div>
+                    <button class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="resetUiDefaults()">Reset</button>
+                  </div>
+                </section>
+              </div>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="onbOverlay" class="onb-backdrop" onclick="if (event.target === this) closeOnboarding()">
+    <div class="onb-modal">
+      <div class="onb-head">
+        <div class="onb-brand">
+          <div class="mark"><div class="mark-bars"><span></span><span></span></div></div>
+          <span class="brand-name">DUALNET</span>
+        </div>
+        <span class="onb-ver">v2.2 · ZERO-VPS</span>
+      </div>
+      <div class="onb-body">
+        <div>
+          <div class="onb-title">Quick Hardware Setup</div>
+          <div class="onb-desc">Select 2+ uplinks on this PC, pick a routing goal, and start immediately — zero VPS required.</div>
+        </div>
+        <div>
+          <div class="onb-sec-head">
+            <span>1. DETECTED UPLINKS (<span id="onbNicCount">0</span>)</span>
+            <button class="btn-flat" style="padding:2px 8px;font-size:10px;font-family:var(--mono);" onclick="rescanOnboarding()">Rescan</button>
+          </div>
+          <div id="onbNics" class="onb-nics"></div>
+          <div id="onbTip" class="onb-tip" style="display:none;">Only 1 link detected — plug in 5G USB tethering or Hotspot to combine speeds.</div>
+        </div>
+        <div>
+          <div class="onb-sec-head"><span>2. CHOOSE PROFILE</span></div>
+          <div class="onb-profiles">
+            <button id="prof-speed" class="onb-prof active" onclick="selectOnbProfile('speed')">
+              <div class="onb-prof-k">Max Speed</div>
+              <div class="onb-prof-tag">COMBINE · SYSTEM</div>
+              <div class="onb-prof-v">Splits browser &amp; download traffic across all links.</div>
+            </button>
+            <button id="prof-gaming" class="onb-prof" onclick="selectOnbProfile('gaming')">
+              <div class="onb-prof-k">All Apps &amp; Gaming</div>
+              <div class="onb-prof-tag">LOW PING · TUN · ADMIN</div>
+              <div class="onb-prof-v">Routes every app &amp; game via lowest RTT (Admin UAC).</div>
+            </button>
+            <button id="prof-backup" class="onb-prof" onclick="selectOnbProfile('backup')">
+              <div class="onb-prof-k">Save 5G Data</div>
+              <div class="onb-prof-tag">BACKUP · SYSTEM</div>
+              <div class="onb-prof-v">Uses primary link only; fails over on drop.</div>
+            </button>
+          </div>
+        </div>
+        <div class="onb-foot">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button class="btn-flat" onclick="closeOnboarding()">Skip</button>
+            <button class="btn-flat" onclick="startTour()">4-Step Tour</button>
+          </div>
+          <button class="btn-go" style="padding:7px 16px;" onclick="applyOnboardingAndStart()">Apply &amp; Start Engine</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="tourOverlay" class="tour-overlay">
+    <div id="tourRing" class="tour-ring"></div>
+    <div id="tourPop" class="tour-pop">
+      <div class="tour-top">
+        <div id="tourStep" class="tour-step">01 / 04</div>
+        <button class="btn-flat" style="padding:2px 7px;font-size:10px;" onclick="endTour()">Esc</button>
+      </div>
+      <div id="tourTitle" class="tour-title"></div>
+      <div id="tourText" class="tour-text"></div>
+      <div class="tour-actions">
+        <div id="tourDots" class="tour-dots"></div>
+        <div style="display:flex;gap:6px;">
+          <button id="tourPrev" class="btn-flat" style="padding:4px 9px;font-size:11px;" onclick="prevTour()">Back</button>
+          <button id="tourNext" class="btn-go" style="padding:4px 11px;font-size:11px;" onclick="nextTour()">Next</button>
         </div>
       </div>
     </div>

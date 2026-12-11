@@ -1,30 +1,164 @@
-﻿const invoke = window.__TAURI__?.core?.invoke;
+const invoke = window.__TAURI__?.core?.invoke;
 const tauriWin = window.__TAURI__?.window?.getCurrentWindow?.();
 const DARK_COLORS = ["#10b981", "#e2e8f0", "#f59e0b", "#38bdf8", "#f43f5e"];
 const LIGHT_COLORS = ["#059669", "#2563eb", "#d97706", "#0284c7", "#e11d48"];
 function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
 function getColors() { return document.documentElement.getAttribute("data-theme") === "light" ? LIGHT_COLORS : DARK_COLORS; }
 
-let theme = localStorage.getItem("dualnet.theme") === "light" ? "light" : "dark";
+let nicAliases = {};
+try { nicAliases = JSON.parse(localStorage.getItem("dualnet.aliases") || "{}") || {}; } catch {}
+function displayNicName(raw) {
+  return (raw && nicAliases[raw]) ? nicAliases[raw] : (raw || "");
+}
+function startNicRename(spanEl, rawName) {
+  if (!spanEl || spanEl.querySelector("input")) return;
+  const cur = displayNicName(rawName);
+  const inp = document.createElement("input");
+  inp.type = "text";
+  inp.value = cur;
+  inp.maxLength = 24;
+  inp.className = "dl-in";
+  inp.style.cssText = "width:120px;padding:1px 6px;font-size:12px;font-family:var(--sans);font-weight:700;";
+  const commit = (save) => {
+    if (save) {
+      const val = inp.value.trim();
+      if (val && val !== rawName) nicAliases[rawName] = val;
+      else delete nicAliases[rawName];
+      try { localStorage.setItem("dualnet.aliases", JSON.stringify(nicAliases)); } catch {}
+    }
+    renderNics(lastIfaces);
+    drawPipeline();
+    drawChart(lastIfaces);
+  };
+  inp.onkeydown = (e) => {
+    if (e.key === "Enter") { e.preventDefault(); commit(true); }
+    else if (e.key === "Escape") { e.preventDefault(); commit(false); }
+  };
+  inp.onblur = () => commit(true);
+  spanEl.textContent = "";
+  spanEl.appendChild(inp);
+  inp.focus();
+  inp.select();
+}
+
+const sysDarkMq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+let theme = localStorage.getItem("dualnet.theme") || "dark";
+let accentDark = localStorage.getItem("dualnet.accentDark") || "#10b981";
+let accentLight = localStorage.getItem("dualnet.accentLight") || "#059669";
+let density = localStorage.getItem("dualnet.density") === "compact" ? "compact" : "default";
+let textSize = localStorage.getItem("dualnet.textSize") || "md";
+let fontStyle = localStorage.getItem("dualnet.fontStyle") || "sys";
+let cornerRadius = localStorage.getItem("dualnet.cornerRadius") || "round";
+let reducedMotion = localStorage.getItem("dualnet.reducedMotion") === "1";
+
+function resolvedTheme() {
+  if (theme === "system") return (sysDarkMq && !sysDarkMq.matches) ? "light" : "dark";
+  return theme === "light" ? "light" : "dark";
+}
+function applyAccent() {
+  const eff = resolvedTheme();
+  const hex = eff === "light" ? accentLight : accentDark;
+  document.documentElement.style.setProperty("--emerald", hex);
+  DARK_COLORS[0] = accentDark;
+  LIGHT_COLORS[0] = accentLight;
+  document.querySelectorAll(".swatch").forEach(el => {
+    el.classList.toggle("active", el.getAttribute("data-accent") === accentDark);
+  });
+}
 function applyTheme() {
-  if (theme === "light") document.documentElement.setAttribute("data-theme", "light");
+  const eff = resolvedTheme();
+  if (eff === "light") document.documentElement.setAttribute("data-theme", "light");
   else document.documentElement.removeAttribute("data-theme");
-  const b = document.getElementById("themeBtn");
-  if (b) {
-    b.textContent = theme === "light" ? "LIGHT" : "DARK";
-    b.style.borderColor = theme === "light" ? "var(--emerald)" : "var(--line)";
-    b.style.color = theme === "light" ? "var(--emerald)" : "var(--text)";
+  ["system", "light", "dark"].forEach(k => {
+    document.getElementById("th-" + k)?.classList.toggle("active", theme === k);
+  });
+  applyAccent();
+}
+function applyDensity() {
+  if (density === "compact") document.documentElement.setAttribute("data-density", "compact");
+  else document.documentElement.removeAttribute("data-density");
+  document.getElementById("den-default")?.classList.toggle("active", density === "default");
+  document.getElementById("den-compact")?.classList.toggle("active", density === "compact");
+}
+function applyVisualPrefs() {
+  const sizes = { sm: "11px", md: "13px", lg: "15.5px" };
+  const fonts = {
+    sys: '"Segoe UI", -apple-system, Inter, sans-serif',
+    clean: 'Inter, "Segoe UI Variable", "Segoe UI", sans-serif',
+    mono: '"Cascadia Code", "JetBrains Mono", Consolas, monospace',
+  };
+  const radii = { sharp: "4px", round: "10px", soft: "15px" };
+  const sz = sizes[textSize] || "13px";
+  document.documentElement.style.fontSize = sz;
+  document.documentElement.style.setProperty("--ui-font-size", sz);
+  document.documentElement.style.setProperty("--sans", fonts[fontStyle] || fonts.sys);
+  document.documentElement.style.setProperty("--radius", radii[cornerRadius] || "10px");
+  if (reducedMotion) document.documentElement.setAttribute("data-motion", "reduced");
+  else document.documentElement.removeAttribute("data-motion");
+  ["sm", "md", "lg"].forEach(k => document.getElementById("fs-" + k)?.classList.toggle("active", textSize === k));
+  ["sys", "clean", "mono"].forEach(k => document.getElementById("ff-" + k)?.classList.toggle("active", fontStyle === k));
+  ["sharp", "round", "soft"].forEach(k => document.getElementById("rad-" + k)?.classList.toggle("active", cornerRadius === k));
+  const mb = document.getElementById("motionBtn");
+  if (mb) {
+    mb.textContent = reducedMotion ? "REDUCED" : "SMOOTH";
+    mb.style.borderColor = reducedMotion ? "var(--amber)" : "var(--line)";
+    mb.style.color = reducedMotion ? "var(--amber)" : "var(--text)";
   }
 }
-function toggleTheme() {
-  theme = theme === "light" ? "dark" : "light";
-  try { localStorage.setItem("dualnet.theme", theme); } catch {}
+function setTextSize(s) {
+  textSize = s;
+  try { localStorage.setItem("dualnet.textSize", s); } catch {}
+  applyVisualPrefs();
+}
+function setFontStyle(f) {
+  fontStyle = f;
+  try { localStorage.setItem("dualnet.fontStyle", f); } catch {}
+  applyVisualPrefs();
+}
+function setCornerRadius(r) {
+  cornerRadius = r;
+  try { localStorage.setItem("dualnet.cornerRadius", r); } catch {}
+  applyVisualPrefs();
+}
+function toggleMotion() {
+  reducedMotion = !reducedMotion;
+  try { localStorage.setItem("dualnet.reducedMotion", reducedMotion ? "1" : "0"); } catch {}
+  applyVisualPrefs();
+}
+function setThemeMode(m) {
+  theme = m;
+  try { localStorage.setItem("dualnet.theme", m); } catch {}
   applyTheme();
   drawPipeline();
   drawChart(lastIfaces);
   drawSparklines();
 }
+function setAccent(darkHex, lightHex) {
+  accentDark = darkHex;
+  accentLight = lightHex || darkHex;
+  try {
+    localStorage.setItem("dualnet.accentDark", accentDark);
+    localStorage.setItem("dualnet.accentLight", accentLight);
+  } catch {}
+  applyAccent();
+  renderNics(lastIfaces);
+  drawPipeline();
+  drawChart(lastIfaces);
+  drawSparklines();
+}
+function setDensity(d) {
+  density = d === "compact" ? "compact" : "default";
+  try { localStorage.setItem("dualnet.density", density); } catch {}
+  applyDensity();
+}
+if (sysDarkMq) {
+  sysDarkMq.addEventListener("change", () => {
+    if (theme === "system") { applyTheme(); drawPipeline(); drawChart(lastIfaces); drawSparklines(); }
+  });
+}
 applyTheme();
+applyDensity();
+applyVisualPrefs();
 
 let detected = [];
 let selectedState = {};
@@ -91,7 +225,7 @@ function setPage(p) {
     document.getElementById("nav-" + id)?.classList.toggle("active", id === p);
   });
   if (p === "overview") {
-    requestAnimationFrame(() => { drawPipeline(); drawChart(lastIfaces); });
+    requestAnimationFrame(() => { drawPipeline(); drawChart(lastIfaces); ensurePipeAnim(); });
   }
 }
 
@@ -109,7 +243,7 @@ function togglePipeline() {
   const collapsed = sec.classList.toggle("collapsed");
   btn.textContent = collapsed ? "SHOW" : "HIDE";
   try { localStorage.setItem("dualnet.pipeCollapsed", collapsed ? "1" : "0"); } catch {}
-  requestAnimationFrame(() => { if (!collapsed) drawPipeline(); drawChart(lastIfaces); });
+  requestAnimationFrame(() => { if (!collapsed) { drawPipeline(); ensurePipeAnim(); } drawChart(lastIfaces); });
 }
 if (localStorage.getItem("dualnet.pipeCollapsed") === "1") {
   document.getElementById("pipeSection")?.classList.add("collapsed");
@@ -195,6 +329,20 @@ async function toggleBoot() {
   }
 }
 
+let dlStreams = 8;
+function setDlStreams(n) {
+  dlStreams = n;
+  [4, 8, 16].forEach(k => document.getElementById("dlS" + k)?.classList.toggle("active", k === n));
+}
+
+function fmtEta(remBytes, speedMbps) {
+  if (!speedMbps || speedMbps <= 0.05 || remBytes <= 0) return "";
+  const secs = Math.round(remBytes / (speedMbps * 125000));
+  if (secs < 60) return `${secs}s left`;
+  const m = Math.floor(secs / 60), s = secs % 60;
+  return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m left` : `${m}m ${s}s left`;
+}
+
 async function startTurboDownload() {
   if (!invoke) return;
   const urlEl = document.getElementById("dlUrl");
@@ -209,7 +357,7 @@ async function startTurboDownload() {
     .filter(d => selectedState[d.name]?.enabled)
     .map(d => [d.name, d.ip, selectedState[d.name]?.weight || 1]);
   try {
-    await invoke("start_download", { url, saveDir, interfaces: chosen });
+    await invoke("start_download", { url, saveDir, interfaces: chosen, streams: dlStreams });
     urlEl.value = "";
     pollDownloads();
   } catch (e) {
@@ -289,8 +437,19 @@ function resetUiDefaults() {
     localStorage.removeItem("dualnet.pipeCollapsed");
     localStorage.removeItem("dualnet.clipWatch");
     localStorage.removeItem("dualnet.theme");
+    localStorage.removeItem("dualnet.accentDark");
+    localStorage.removeItem("dualnet.accentLight");
+    localStorage.removeItem("dualnet.density");
+    localStorage.removeItem("dualnet.textSize");
+    localStorage.removeItem("dualnet.fontStyle");
+    localStorage.removeItem("dualnet.cornerRadius");
+    localStorage.removeItem("dualnet.reducedMotion");
+    localStorage.removeItem("dualnet.aliases");
+    localStorage.removeItem("dualnet.toured");
   } catch {}
-  theme = "dark"; applyTheme();
+  theme = "dark"; accentDark = "#10b981"; accentLight = "#059669"; density = "default";
+  textSize = "md"; fontStyle = "sys"; cornerRadius = "round"; reducedMotion = false; nicAliases = {};
+  applyTheme(); applyDensity(); applyVisualPrefs();
   clipWatch = false; renderClipWatchBtn();
   document.getElementById("pipeSection")?.classList.remove("collapsed");
   const pb = document.getElementById("pipeToggleBtn");
@@ -348,22 +507,52 @@ async function pollDownloads() {
     }
     const box = document.getElementById("dlList");
     if (!box) return;
+    const sumEl = document.getElementById("dlSummary");
+    if (sumEl) {
+      if (list.length === 0) {
+        sumEl.style.display = "none";
+      } else {
+        const activeN = list.filter(x => x.status === "downloading" || x.status === "probing").length;
+        const doneN = list.filter(x => x.status === "done").length;
+        const totMbps = list.filter(x => x.status === "downloading").reduce((a, x) => a + x.speed_mbps, 0);
+        sumEl.style.display = "flex";
+        sumEl.innerHTML = `<span>ACTIVE: <strong style="color:var(--text)">${activeN}</strong> &nbsp;·&nbsp; COMBINED: <strong style="color:var(--emerald)">${totMbps.toFixed(1)} Mbps</strong> &nbsp;·&nbsp; DONE: <strong style="color:var(--text)">${doneN}</strong></span><span>STREAMS: <strong style="color:var(--text)">${dlStreams}×</strong></span>`;
+      }
+    }
     if (list.length === 0) {
       const p = document.getElementById("portInput")?.value || 1080;
-      box.innerHTML = `<div class="dl-empty">
+      box.innerHTML = `<div class="dl-empty" style="min-height:120px;padding:20px;">
         <div style="font-size:13px;font-weight:700;color:var(--text);">Drop or paste a direct file URL to accelerate across all enabled uplinks</div>
-        <div>Supports HTTP Range multi-segment splitting with Pause &amp; Resume.</div>
-        <div>For YouTube / streaming sites, use <strong>yt-dlp --proxy socks5://127.0.0.1:${p} &lt;URL&gt;</strong> (in Logs &amp; Presets).</div>
+        <div>Splits HTTP ranges across ${dlStreams} parallel connections with Pause &amp; Resume.</div>
+        <div class="chip-row" style="justify-content:center;margin-top:6px;">
+          <button class="chip-btn" onclick="document.getElementById('dlUrl').value='https://speed.cloudflare.com/__down?bytes=52428800'">Test 50MB Multi-WAN</button>
+          <button class="chip-btn" onclick="setPage('logs')">yt-dlp Proxy Preset</button>
+        </div>
       </div>`;
       return;
     }
+    const colors = getColors();
     box.innerHTML = list.map(d => {
       const pct = d.total_bytes > 0 ? Math.min(100, (d.downloaded_bytes / d.total_bytes) * 100) : (d.status === "done" ? 100 : 0);
-      const segs = d.segments.map(s => `<span class="dl-seg-pill">${s.label}: <strong style="color:var(--text)">${s.mbps.toFixed(1)}M</strong></span>`).join("");
-      const barCol = d.status === "paused" ? "var(--amber)" : (d.status === "error" ? "var(--rose)" : "var(--emerald)");
+      const totSegBytes = d.segments.reduce((a, s) => a + s.bytes, 0);
+      const segs = d.segments.map((s, si) => {
+        const share = totSegBytes > 0 ? ` · ${((s.bytes / totSegBytes) * 100).toFixed(0)}%` : "";
+        return `<span class="dl-seg-pill" style="border-left:2px solid ${colors[si % colors.length]};">${s.label}: <strong style="color:var(--text)">${s.mbps.toFixed(1)}M</strong>${share}</span>`;
+      }).join("");
+      const eta = (d.status === "downloading" && d.total_bytes > d.downloaded_bytes) ? fmtEta(d.total_bytes - d.downloaded_bytes, d.speed_mbps) : "";
+      let progHtml = "";
+      if (d.status === "downloading" && totSegBytes > 0 && d.segments.length > 1) {
+        progHtml = d.segments.map((s, si) => {
+          const w = (pct * (s.bytes / totSegBytes)).toFixed(2);
+          return `<div style="width:${w}%;background:${colors[si % colors.length]};"></div>`;
+        }).join("");
+      } else {
+        const barCol = d.status === "paused" ? "var(--amber)" : (d.status === "error" ? "var(--rose)" : "var(--emerald)");
+        progHtml = `<div style="width:${pct.toFixed(1)}%;background:${barCol};"></div>`;
+      }
       let actions = "";
       if (d.status === "downloading" || d.status === "probing") {
-        actions = `<strong style="color:var(--emerald)">${d.speed_mbps.toFixed(1)} Mbps</strong>`
+        actions = `<strong style="color:var(--emerald)">${d.speed_mbps.toFixed(1)} Mbps</strong>${eta ? ` <span style="color:var(--muted);">(${eta})</span>` : ""}`
           + `<button class="btn-flat" style="padding:2px 8px;font-size:10px;margin-left:8px;" onclick="pauseDl(${d.id})">Pause</button>`
           + `<button class="btn-flat" style="padding:2px 8px;font-size:10px;margin-left:4px;" onclick="cancelDl(${d.id})">Cancel</button>`;
       } else if (d.status === "paused") {
@@ -382,7 +571,7 @@ async function pollDownloads() {
           <span style="color:var(--text);font-weight:700;font-size:12px;">${d.filename}</span>
           <span style="color:var(--muted);">${fmtBytes(d.downloaded_bytes)} / ${d.total_bytes > 0 ? fmtBytes(d.total_bytes) : "?"} (${pct.toFixed(0)}%) &nbsp; ${actions}</span>
         </div>
-        <div class="dl-prog"><div style="width:${pct.toFixed(1)}%;background:${barCol};"></div></div>
+        <div class="dl-prog">${progHtml}</div>
         <div class="dl-segs">${segs}</div>
       </div>`;
     }).join("");
@@ -462,6 +651,12 @@ function nicBadge(live, st) {
   return { t: "ONLINE", bg: "rgba(16,185,129,0.14)", fg: "var(--emerald)" };
 }
 
+let expandedTune = {};
+function toggleNicTune(name) {
+  expandedTune[name] = !expandedTune[name];
+  renderNics(lastIfaces);
+}
+
 function renderNics(liveStats = []) {
   const map = {};
   for (const s of liveStats) map[s.name] = s;
@@ -485,13 +680,13 @@ function renderNics(liveStats = []) {
     const dotCol = colors[idx % colors.length];
     const rttTxt = live.latency_ms ? `${live.latency_ms}ms` : "";
     const el = document.createElement("div");
-    el.className = "nic " + (st.enabled ? "active " : "") + (d.is_virtual ? "virtual" : "");
+    el.className = "nic " + (st.enabled ? "active " : "") + (d.is_virtual ? "virtual " : "") + (expandedTune[d.name] ? "tune-open" : "");
     el.innerHTML = `
       <div class="nic-top">
         <div>
           <div class="nic-name">
             <span style="width:7px;height:7px;border-radius:50%;background:${st.enabled ? dotCol : "var(--muted)"};display:inline-block;"></span>
-            <span>${d.name}</span>
+            <span ondblclick="startNicRename(this, '${d.name}')" title="Double-click to rename (${d.name})" style="cursor:text;">${displayNicName(d.name)}</span>
             <span class="badge" style="background:${d.is_virtual ? "rgba(245,158,11,0.14)" : "var(--surface-2)"};color:${d.is_virtual ? "var(--amber)" : "var(--muted)"}" title="${d.is_virtual ? "Virtual / VPN adapter" : "Physical network adapter"}">${d.is_virtual ? "VIRTUAL" : "HARDWARE"}</span>
             <span class="badge" id="b-${idx}" style="background:${b.bg};color:${b.fg}">${b.t}</span>
             <span class="badge" id="rtt-${idx}" style="display:${rttTxt ? "inline-block" : "none"};background:var(--surface-2);color:var(--muted);">${rttTxt}</span>
@@ -510,14 +705,22 @@ function renderNics(liveStats = []) {
       </div>
       <canvas id="sp-${idx}" class="nic-spark"></canvas>
       <div class="cap-bar ${live.cap_bytes > 0 ? "show" : ""}" id="cb-${idx}"><div class="cap-fill" id="cf-${idx}"></div></div>
-      <div class="nic-ctrl">
-        <span title="Traffic share: higher number sends more connections through this link">Share:<strong id="wv-${idx}" style="color:var(--text)">${st.weight}x</strong></span>
-        <input class="w-range" id="wr-${idx}" type="range" min="1" max="5" value="${st.weight}" ${autoWeight ? "disabled" : ""} oninput="setW('${d.name}', ${idx}, this.value)">
-        <span title="Data cap in GB (0 = unlimited)">Cap GB:</span>
-        <input class="cap-in" type="number" min="0" step="0.5" value="${st.max_gb || 0}" title="Data cap in GB (0 = unlimited)" onchange="setC('${d.name}', this.value)">
-        <button class="btn-flat" style="padding:2px 7px;font-size:10px;" onclick="probe('${d.ip}', ${idx})" title="Measure latency & public IP">Test</button>
+      <div class="nic-foot">
+        <span>Share <strong id="wv-${idx}" style="color:var(--text)">${st.weight}x</strong> · Cap ${st.max_gb > 0 ? st.max_gb + "G" : "∞"}</span>
+        <div style="display:flex;gap:5px;">
+          <button class="chip-btn" onclick="probe('${d.ip}', ${idx})" title="Measure latency & public IP">Test</button>
+          <button class="chip-btn" onclick="toggleNicTune('${d.name}')">${expandedTune[d.name] ? "Done ▴" : "Tune ▾"}</button>
+        </div>
       </div>
-      <div class="probe-out" id="pr-${idx}"></div>
+      <div class="nic-tune">
+        <div class="nic-ctrl">
+          <span title="Traffic share: higher number sends more connections through this link">Share:</span>
+          <input class="w-range" id="wr-${idx}" type="range" min="1" max="5" value="${st.weight}" ${autoWeight ? "disabled" : ""} oninput="setW('${d.name}', ${idx}, this.value)">
+          <span title="Data cap in GB (0 = unlimited)">Cap GB:</span>
+          <input class="cap-in" type="number" min="0" step="0.5" value="${st.max_gb || 0}" title="Data cap in GB (0 = unlimited)" onchange="setC('${d.name}', this.value)">
+        </div>
+        <div class="probe-out" id="pr-${idx}"></div>
+      </div>
     `;
     list.appendChild(el);
   });
@@ -590,7 +793,7 @@ function renderRouteMode() {
 function renderAutoBtn() {
   const b = document.getElementById("autoBtn");
   if (!b) return;
-  b.textContent = autoWeight ? "AUTO-BAL: ON" : "AUTO-BAL: OFF";
+  b.textContent = autoWeight ? "AUTO: ON" : "AUTO: OFF";
   b.style.borderColor = autoWeight ? "var(--emerald)" : "var(--line)";
   b.style.color = autoWeight ? "var(--emerald)" : "var(--muted)";
   document.querySelectorAll(".w-range").forEach(r => { r.disabled = autoWeight; });
@@ -665,7 +868,10 @@ function renderRules() {
   const box = document.getElementById("rulesList");
   if (!box) return;
   if (rules.length === 0) {
-    box.innerHTML = `<div style="font-family:var(--mono);font-size:11px;color:var(--muted);">No custom rules yet. Add a domain (e.g. *.bank.com) to pin it or avoid IP-splitting.</div>`;
+    box.innerHTML = `<div class="dl-empty" style="min-height:105px;padding:14px;">
+      <div style="font-weight:700;color:var(--text);">No Routing Rules Yet</div>
+      <div>Add an app (<code style="font-family:var(--mono);">chrome.exe</code>) or domain (<code style="font-family:var(--mono);">*.bank.com</code>) above to pin or block.</div>
+    </div>`;
     return;
   }
   box.innerHTML = rules.map((r, idx) => {
@@ -841,11 +1047,13 @@ async function poll() {
       if (tag) { tag.style.borderColor = "rgba(16,185,129,0.35)"; tag.style.color = "var(--emerald)"; }
       stTxt.textContent = st.tun_mode ? "TUN ACTIVE" : (st.sys_proxy ? `SYS :${st.port}` : `ACTIVE :${st.port}`);
       btn.textContent = "Stop Engine"; btn.className = "btn-halt";
+      ensurePipeAnim();
     } else {
       led.classList.remove("on");
       if (tag) { tag.style.borderColor = "var(--line)"; tag.style.color = "var(--text)"; }
       stTxt.textContent = "STANDBY";
       btn.textContent = "Start Engine"; btn.className = "btn-go";
+      drawPipeline();
     }
 
     document.getElementById("kMbs").textContent = st.total_rx_mbs.toFixed(2) + " MB/s";
@@ -930,8 +1138,20 @@ async function poll() {
     drawSparklines();
 
     if (st.events && st.events.length > 0) {
+      const prevLast = lastEvents.length > 0 ? lastEvents[lastEvents.length - 1] : null;
+      const prevSig = prevLast ? (prevLast.ts + "|" + prevLast.message) : "";
       lastEvents = st.events;
       renderEvents();
+      if (prevSig) {
+        for (let i = st.events.length - 1; i >= 0; i--) {
+          const ev = st.events[i];
+          if ((ev.ts + "|" + ev.message) === prevSig) break;
+          if (/hotplug|failover|recovered/i.test(ev.message)) {
+            showToast(ev.message, ev.kind === "warn" ? "err" : "ok");
+            break;
+          }
+        }
+      }
     }
     lastActiveConns = st.active_conns || [];
     renderLiveConns();
@@ -941,6 +1161,23 @@ async function poll() {
 }
 
 let lastActiveConns = [];
+let liveGrouped = true;
+function setLiveGroup(g) {
+  liveGrouped = g;
+  document.getElementById("liveGrpBtn")?.classList.toggle("active", g);
+  document.getElementById("liveRawBtn")?.classList.toggle("active", !g);
+  renderLiveConns();
+}
+function setAppRuleAction(pattern, action, ifaceName) {
+  rules = rules.filter(r => r.pattern.toLowerCase() !== pattern.toLowerCase());
+  if (action !== "combine") {
+    rules.push({ pattern, action, target_iface: action === "pin" ? (ifaceName || null) : null });
+  }
+  renderRules();
+  renderLiveConns();
+  pushUpdate();
+  showToast(action === "combine" ? `${pattern}: Combine (All Links)` : (action === "pin" ? `Pinned ${pattern} → ${displayNicName(ifaceName)}` : `Blocked ${pattern}`), "ok");
+}
 function renderLiveConns() {
   const q = (document.getElementById("connFilter")?.value || "").trim().toLowerCase();
   const conns = q
@@ -956,20 +1193,55 @@ function renderLiveConns() {
   const lcl = document.getElementById("liveConnList");
   if (!lcl) return;
   if (conns.length === 0) {
-    lcl.innerHTML = `<div style="font-family:var(--mono);font-size:11px;color:var(--muted);">${q ? "No connections match filter." : "No active connections yet. Start the engine and browse or download to see live routing."}</div>`;
+    lcl.innerHTML = `<div class="dl-empty" style="min-height:130px;">
+      <div style="font-weight:700;color:var(--text);">${q ? "No Matching Connections" : "No Active Connections"}</div>
+      <div>${q ? "Try clearing the filter above." : "Start the engine and browse or download to inspect live routing."}</div>
+    </div>`;
     return;
   }
-  lcl.innerHTML = conns.map(c => {
-    const pat = extractRulePattern(c.host).replace(/'/g, "");
-    const ifc = (c.iface || "").replace(/'/g, "");
-    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 9px;background:var(--bg);border:1px solid var(--line);border-radius:4px;font-family:var(--mono);font-size:11px;">
-      <span style="color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" title="${c.host}">${c.host}</span>
-      <span style="color:var(--emerald);white-space:nowrap;">${c.iface}</span>
-      <span style="color:var(--muted);white-space:nowrap;">↓${fmtBytes(c.rx_bytes)} ↑${fmtBytes(c.tx_bytes)} • ${c.age_sec}s</span>
-      <span style="display:flex;gap:4px;flex-shrink:0;">
-        <button class="chip-btn" title="Pin ${pat} to ${ifc}" onclick="quickRule('${pat}','pin','${ifc}')">Pin</button>
-        <button class="chip-btn" title="Block ${pat}" onclick="quickRule('${pat}','block','')">Block</button>
-      </span>
+  if (!liveGrouped) {
+    lcl.innerHTML = conns.map(c => {
+      const pat = extractRulePattern(c.host).replace(/'/g, "");
+      const ifc = (c.iface || "").replace(/'/g, "");
+      return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 9px;background:var(--bg);border:1px solid var(--line);border-radius:4px;font-family:var(--mono);font-size:11px;">
+        <span style="color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" title="${c.host}">${c.host}</span>
+        <span style="color:var(--emerald);white-space:nowrap;">${displayNicName(c.iface)}</span>
+        <span style="color:var(--muted);white-space:nowrap;">↓${fmtBytes(c.rx_bytes)} ↑${fmtBytes(c.tx_bytes)} • ${c.age_sec}s</span>
+        <span style="display:flex;gap:4px;flex-shrink:0;">
+          <button class="chip-btn" title="Pin ${pat} to ${ifc}" onclick="quickRule('${pat}','pin','${ifc}')">Pin</button>
+          <button class="chip-btn" title="Block ${pat}" onclick="quickRule('${pat}','block','')">Block</button>
+        </span>
+      </div>`;
+    }).join("");
+    return;
+  }
+  const groups = {};
+  for (const c of conns) {
+    const pat = extractRulePattern(c.host) || c.host;
+    if (!groups[pat]) groups[pat] = { pat, count: 0, rx: 0, tx: 0, ifaces: new Set(), primaryIface: c.iface };
+    const g = groups[pat];
+    g.count += 1;
+    g.rx += c.rx_bytes;
+    g.tx += c.tx_bytes;
+    if (c.iface) g.ifaces.add(c.iface);
+  }
+  const sorted = Object.values(groups).sort((a, b) => (b.rx + b.tx) - (a.rx + a.tx));
+  lcl.innerHTML = sorted.map(g => {
+    const patSafe = g.pat.replace(/'/g, "");
+    const ifcSafe = (g.primaryIface || "").replace(/'/g, "");
+    const existing = rules.find(r => r.pattern.toLowerCase() === g.pat.toLowerCase());
+    const act = existing ? existing.action : "combine";
+    const ifcList = Array.from(g.ifaces).map(displayNicName).join(", ");
+    return `<div class="app-row">
+      <div class="app-row-l">
+        <div class="app-row-name"><span>${g.pat}</span><span class="badge" style="background:var(--surface-2);color:var(--muted);">${g.count} ${g.count === 1 ? "socket" : "sockets"}</span></div>
+        <div class="app-row-sub">${ifcList} · ↓${fmtBytes(g.rx)} ↑${fmtBytes(g.tx)}</div>
+      </div>
+      <div class="seg" style="flex-shrink:0;">
+        <button class="${act === "combine" ? "active" : ""}" onclick="setAppRuleAction('${patSafe}','combine','')">Combine</button>
+        <button class="${act === "pin" ? "active" : ""}" onclick="setAppRuleAction('${patSafe}','pin','${ifcSafe}')" title="Pin to ${displayNicName(g.primaryIface)}">Pin</button>
+        <button class="${act === "block" ? "active" : ""}" onclick="setAppRuleAction('${patSafe}','block','')">Block</button>
+      </div>
     </div>`;
   }).join("");
 }
@@ -1005,12 +1277,12 @@ function renderSplitBar() {
   track.innerHTML = enabled.map(x => {
     const v = useLive ? ((x.live?.rx_mbps || 0) + (x.live?.tx_mbps || 0)) : (x.live?.failover ? 0 : (x.st?.weight || 1));
     const pct = (v / total) * 100;
-    return `<div class="split-seg" style="width:${pct.toFixed(1)}%;background:${x.color};" title="${x.name}: ${pct.toFixed(0)}%"></div>`;
+    return `<div class="split-seg" style="width:${pct.toFixed(1)}%;background:${x.color};" title="${displayNicName(x.name)}: ${pct.toFixed(0)}%"></div>`;
   }).join("");
   leg.innerHTML = enabled.map(x => {
     const v = useLive ? ((x.live?.rx_mbps || 0) + (x.live?.tx_mbps || 0)) : (x.live?.failover ? 0 : (x.st?.weight || 1));
     const pct = (v / total) * 100;
-    return `<span style="color:${x.color};margin-left:8px;">● ${x.name} ${pct.toFixed(0)}%</span>`;
+    return `<span style="color:${x.color};margin-left:8px;">● ${displayNicName(x.name)} ${pct.toFixed(0)}%</span>`;
   }).join("");
 }
 
@@ -1072,11 +1344,27 @@ function renderEvents() {
   ).join("");
 }
 
+let pipeRafId = 0;
+function shouldAnimatePipe() {
+  const collapsed = document.getElementById("pipeSection")?.classList.contains("collapsed");
+  const onOverview = document.getElementById("page-overview")?.classList.contains("active");
+  return running && !document.hidden && !collapsed && onOverview;
+}
+function ensurePipeAnim() {
+  if (!pipeRafId && shouldAnimatePipe()) {
+    pipeRafId = requestAnimationFrame(loopPipe);
+  }
+}
 function loopPipe() {
+  pipeRafId = 0;
+  if (!shouldAnimatePipe()) { drawPipeline(); return; }
   animPhase += 0.016;
   drawPipeline();
-  requestAnimationFrame(loopPipe);
+  pipeRafId = requestAnimationFrame(loopPipe);
 }
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) { poll(); pollDownloads(); ensurePipeAnim(); }
+});
 
 async function checkUpdates(manual) {
   if (!invoke) return;
@@ -1107,13 +1395,220 @@ async function checkUpdates(manual) {
   }
 }
 
+const TOUR_STEPS = [
+  {
+    page: "overview",
+    sel: ".rail",
+    title: "1. Enable Uplinks & Strategy",
+    text: "Toggle 2+ connections ON (Wi-Fi + 5G USB or Ethernet) and tune Share weights (1x–5x). Plugging in USB mid-session auto-joins in 5s.",
+  },
+  {
+    page: "overview",
+    sel: ".bar-center",
+    title: "2. Pick Routing Mode & Start",
+    text: "Use APP PROXY for tools (:1080), SYSTEM for browsers, or ALL APPS (TUN) for every Windows app & game — then click Start Engine.",
+  },
+  {
+    page: "downloads",
+    sel: "#dlUrl",
+    title: "3. Turbo Multi-Segment Downloader",
+    text: "Paste any direct .zip, .iso, or .exe URL to split byte ranges across all enabled links simultaneously with true Pause & Resume.",
+  },
+  {
+    page: "rules",
+    sel: "#rulePat",
+    title: "4. Per-App Rules & Live Sockets",
+    text: "Pin obs64.exe, chrome.exe, or *.bank.com to one uplink in 1 click, or hit Reset Connections to rebalance open apps immediately.",
+  },
+];
+let tourIdx = 0;
+let onbProfile = "speed";
+
+function renderOnboardingNics() {
+  const box = document.getElementById("onbNics");
+  const cnt = document.getElementById("onbNicCount");
+  const tip = document.getElementById("onbTip");
+  const list = detected.filter(d => !d.is_virtual);
+  if (cnt) cnt.textContent = list.length;
+  if (tip) tip.style.display = list.length <= 1 ? "block" : "none";
+  if (!box) return;
+  if (list.length === 0) {
+    box.innerHTML = `<div style="padding:12px;font-size:12px;color:var(--muted);text-align:center;">No physical adapters detected. Plug in Wi-Fi, Ethernet, or USB tethering and click Rescan.</div>`;
+    return;
+  }
+  box.innerHTML = list.map((d, idx) => {
+    const checked = selectedState[d.name]?.enabled !== false;
+    return `<label class="onb-nic">
+      <span class="onb-nic-l">
+        <input type="checkbox" data-onb-nic="${d.name}" ${checked ? "checked" : ""} />
+        <span class="onb-nic-name">${d.name}</span>
+      </span>
+      <span class="onb-nic-ip">${maskIp(d.ip)}</span>
+    </label>`;
+  }).join("");
+}
+
+async function rescanOnboarding() {
+  await loadInterfaces();
+  renderOnboardingNics();
+}
+
+function selectOnbProfile(p) {
+  onbProfile = p;
+  ["speed", "gaming", "backup"].forEach(k => {
+    document.getElementById("prof-" + k)?.classList.toggle("active", k === p);
+  });
+}
+
+async function applyOnboardingAndStart() {
+  let enabledN = 0;
+  const cbs = document.querySelectorAll("[data-onb-nic]");
+  cbs.forEach(cb => {
+    const name = cb.getAttribute("data-onb-nic");
+    if (selectedState[name]) selectedState[name].enabled = cb.checked;
+    if (cb.checked) enabledN++;
+  });
+  if (cbs.length > 0 && enabledN === 0) {
+    showToast("Select at least one uplink in onboarding first.");
+    return;
+  }
+  const profLabel = onbProfile === "gaming" ? "All Apps & Gaming" : (onbProfile === "backup" ? "Save 5G Data" : "Max Speed");
+  if (onbProfile === "gaming") {
+    routeMode = "tun";
+    strategy = "lowest_ping";
+  } else if (onbProfile === "backup") {
+    routeMode = "sys";
+    strategy = "backup";
+  } else {
+    routeMode = "sys";
+    strategy = "combine";
+  }
+  renderRouteMode();
+  renderStrategy();
+  renderNics(lastIfaces);
+  pushUpdate();
+  closeOnboarding();
+  if (!running && enabledN > 0) {
+    await toggleProxy();
+    showToast(`Started ${profLabel} across ${enabledN} uplink${enabledN === 1 ? "" : "s"}`, "ok");
+  } else {
+    showToast(`Applied ${profLabel} profile`, "ok");
+  }
+}
+
+function openOnboarding(force) {
+  if (!force && localStorage.getItem("dualnet.toured") === "1") return;
+  renderOnboardingNics();
+  selectOnbProfile(onbProfile);
+  document.getElementById("onbOverlay")?.classList.add("show");
+}
+function closeOnboarding() {
+  document.getElementById("onbOverlay")?.classList.remove("show");
+  try { localStorage.setItem("dualnet.toured", "1"); } catch {}
+}
+function startTour() {
+  closeOnboarding();
+  tourIdx = 0;
+  document.getElementById("tourOverlay")?.classList.add("show");
+  renderTourStep();
+}
+function endTour() {
+  document.getElementById("tourOverlay")?.classList.remove("show");
+  try { localStorage.setItem("dualnet.toured", "1"); } catch {}
+  setPage("overview");
+}
+function nextTour() {
+  if (tourIdx >= TOUR_STEPS.length - 1) { endTour(); return; }
+  tourIdx++;
+  renderTourStep();
+}
+function prevTour() {
+  if (tourIdx > 0) { tourIdx--; renderTourStep(); }
+}
+function renderTourStep() {
+  const s = TOUR_STEPS[tourIdx];
+  setPage(s.page);
+  document.getElementById("tourStep").textContent = `0${tourIdx + 1} / 0${TOUR_STEPS.length}`;
+  document.getElementById("tourTitle").textContent = s.title;
+  document.getElementById("tourText").textContent = s.text;
+  document.getElementById("tourPrev").style.display = tourIdx === 0 ? "none" : "";
+  document.getElementById("tourNext").textContent = tourIdx === TOUR_STEPS.length - 1 ? "Finish" : "Next";
+  document.getElementById("tourDots").innerHTML = TOUR_STEPS.map((_, i) =>
+    `<span class="tour-dot ${i === tourIdx ? "on" : ""}"></span>`
+  ).join("");
+  requestAnimationFrame(() => {
+    const el = document.querySelector(s.sel);
+    const ring = document.getElementById("tourRing");
+    const pop = document.getElementById("tourPop");
+    if (!el || !ring || !pop) return;
+    const r = el.getBoundingClientRect();
+    const pad = 6;
+    ring.style.left = Math.max(4, r.left - pad) + "px";
+    ring.style.top = Math.max(4, r.top - pad) + "px";
+    ring.style.width = Math.min(window.innerWidth - 8, r.width + pad * 2) + "px";
+    ring.style.height = Math.min(window.innerHeight - 8, r.height + pad * 2) + "px";
+    const popW = 320, popH = 165;
+    let left = r.right + 16;
+    let top = r.top;
+    if (left + popW > window.innerWidth - 12) left = Math.max(12, r.left);
+    if (r.width > window.innerWidth * 0.5 || r.top < 80) {
+      top = Math.min(window.innerHeight - popH - 14, r.bottom + 14);
+      left = Math.min(window.innerWidth - popW - 14, Math.max(14, r.left));
+    } else if (top + popH > window.innerHeight - 14) {
+      top = window.innerHeight - popH - 14;
+    }
+    pop.style.left = left + "px";
+    pop.style.top = top + "px";
+  });
+}
+window.addEventListener("keydown", (e) => {
+  const inTour = document.getElementById("tourOverlay")?.classList.contains("show");
+  if (e.key === "Escape") {
+    if (inTour) endTour();
+    else if (document.getElementById("onbOverlay")?.classList.contains("show")) closeOnboarding();
+  } else if (inTour && e.key === "ArrowRight") {
+    nextTour();
+  } else if (inTour && e.key === "ArrowLeft") {
+    prevTour();
+  }
+});
+
+const dlPageEl = document.getElementById("page-downloads");
+if (dlPageEl) {
+  dlPageEl.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    const tb = dlPageEl.querySelector(".dl-toolbar");
+    if (tb) tb.style.borderColor = "var(--emerald)";
+  });
+  dlPageEl.addEventListener("dragleave", () => {
+    const tb = dlPageEl.querySelector(".dl-toolbar");
+    if (tb) tb.style.borderColor = "var(--line)";
+  });
+  dlPageEl.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const tb = dlPageEl.querySelector(".dl-toolbar");
+    if (tb) tb.style.borderColor = "var(--line)";
+    const raw = (e.dataTransfer?.getData("text/uri-list") || e.dataTransfer?.getData("text/plain") || "").trim();
+    const first = raw.split(/\r?\n/).find(l => /^https?:\/\//i.test(l.trim()));
+    if (first) {
+      const inp = document.getElementById("dlUrl");
+      if (inp) inp.value = first.trim();
+      startTurboDownload();
+    } else if (raw) {
+      showToast("Drop a direct http(s):// file link to download.");
+    }
+  });
+}
+
 window.addEventListener("resize", () => { drawChart(lastIfaces); drawPipeline(); });
 loadInterfaces().then(async () => {
   setTimeout(() => checkUpdates(false), 3000);
+  setTimeout(() => openOnboarding(false), 450);
   poll();
   pollDownloads();
-  setInterval(() => { poll(); pollDownloads(); }, 1000);
-  requestAnimationFrame(loopPipe);
+  setInterval(() => { if (!document.hidden) { poll(); pollDownloads(); } }, 1000);
+  drawPipeline();
+  ensurePipeAnim();
   try {
     if (invoke) {
       bootEnabled = await invoke("get_auto_start_status");
