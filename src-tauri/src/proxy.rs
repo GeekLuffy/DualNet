@@ -25,6 +25,8 @@ pub struct InterfaceConfigInput {
     pub weight: Option<u32>,
     pub max_gb: Option<f64>,
     pub cap_bytes: Option<u64>,
+    #[serde(default)]
+    pub prior_cap_bytes: Option<u64>,
     pub enabled: Option<bool>,
 }
 
@@ -89,6 +91,7 @@ pub struct InterfaceSnapshot {
     pub latency_ms: Option<u64>,
     pub weight: u32,
     pub cap_bytes: u64,
+    pub cap_used_bytes: u64,
     pub cap_reached: bool,
     pub cooldown_sec: f64,
     pub rx_mbps: f64,
@@ -142,6 +145,9 @@ pub struct InterfaceState {
     pub ipv6: Mutex<Option<String>>,
     pub weight: AtomicU32,
     pub cap_bytes: AtomicU64,
+    pub prior_cap_bytes: AtomicU64,
+    pub cap_reset_offset: AtomicU64,
+    pub flushed_bytes: AtomicU64,
     pub enabled: AtomicBool,
     pub online: AtomicBool,
     pub health_failed: AtomicBool,
@@ -185,6 +191,9 @@ impl InterfaceState {
             ipv6: Mutex::new(cfg.ipv6.clone()),
             weight: AtomicU32::new(cfg.weight.unwrap_or(1).clamp(1, 5)),
             cap_bytes: AtomicU64::new(cap_bytes),
+            prior_cap_bytes: AtomicU64::new(cfg.prior_cap_bytes.unwrap_or(0)),
+            cap_reset_offset: AtomicU64::new(0),
+            flushed_bytes: AtomicU64::new(0),
             enabled: AtomicBool::new(cfg.enabled.unwrap_or(true)),
             online: AtomicBool::new(true),
             health_failed: AtomicBool::new(false),
@@ -203,13 +212,20 @@ impl InterfaceState {
         }
     }
 
+    pub(crate) fn cap_used_bytes(&self) -> u64 {
+        let session = self.rx_bytes.load(Ordering::Relaxed) + self.tx_bytes.load(Ordering::Relaxed);
+        self.prior_cap_bytes
+            .load(Ordering::Relaxed)
+            .saturating_add(session)
+            .saturating_sub(self.cap_reset_offset.load(Ordering::Relaxed))
+    }
+
     fn cap_reached(&self) -> bool {
         let cap = self.cap_bytes.load(Ordering::Relaxed);
         if cap == 0 {
             return false;
         }
-        let used = self.rx_bytes.load(Ordering::Relaxed) + self.tx_bytes.load(Ordering::Relaxed);
-        used >= cap
+        self.cap_used_bytes() >= cap
     }
 
     fn is_available(&self) -> bool {
@@ -434,6 +450,7 @@ impl ServerCore {
                         weight: Some(1),
                         enabled: Some(true),
                         cap_bytes: Some(0),
+                        prior_cap_bytes: None,
                         max_gb: None,
                     };
                     ifaces.push(Arc::new(InterfaceState::from_input(&cfg)));
@@ -1419,6 +1436,53 @@ impl ProxyController {
         }
     }
 
+    pub fn drain_unflushed_usage(&self) -> Vec<(String, u64)> {
+        let core = match self.core.lock().unwrap().as_ref() {
+            Some(c) => c.clone(),
+            None => return Vec::new(),
+        };
+        let ifaces = core.interfaces.lock().unwrap();
+        let mut out = Vec::new();
+        for iface in ifaces.iter() {
+            let cur = iface.rx_bytes.load(Ordering::Relaxed) + iface.tx_bytes.load(Ordering::Relaxed);
+            let prev = iface.flushed_bytes.swap(cur, Ordering::Relaxed);
+            let delta = cur.saturating_sub(prev);
+            if delta > 0 {
+                out.push((iface.name.clone(), delta));
+            }
+        }
+        out
+    }
+
+    pub fn set_prior_cap_bytes(&self, map: &HashMap<String, u64>) {
+        let Some(core) = self.core.lock().unwrap().as_ref().cloned() else {
+            return;
+        };
+        let ifaces = core.interfaces.lock().unwrap();
+        for iface in ifaces.iter() {
+            if let Some(&val) = map.get(&iface.name) {
+                iface.prior_cap_bytes.store(val, Ordering::Relaxed);
+                iface.cap_reset_offset.store(0, Ordering::Relaxed);
+                iface.cap_logged.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn reset_cap_usage(&self, name: Option<&str>) {
+        let Some(core) = self.core.lock().unwrap().as_ref().cloned() else {
+            return;
+        };
+        let ifaces = core.interfaces.lock().unwrap();
+        for iface in ifaces.iter() {
+            if name.is_none() || name == Some(iface.name.as_str()) {
+                let session = iface.rx_bytes.load(Ordering::Relaxed) + iface.tx_bytes.load(Ordering::Relaxed);
+                iface.prior_cap_bytes.store(0, Ordering::Relaxed);
+                iface.cap_reset_offset.store(session, Ordering::Relaxed);
+                iface.cap_logged.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+
     pub fn set_strategy(&self, s: &str) {
         let norm = match s {
             "sticky" | "lowest_ping" | "backup" => s.to_string(),
@@ -1571,6 +1635,7 @@ impl ProxyController {
                 },
                 weight: iface.weight.load(Ordering::Relaxed),
                 cap_bytes: iface.cap_bytes.load(Ordering::Relaxed),
+                cap_used_bytes: iface.cap_used_bytes(),
                 cap_reached: iface.cap_reached(),
                 cooldown_sec,
                 rx_mbps,
@@ -1733,6 +1798,7 @@ mod tests {
             weight: Some(weight),
             max_gb: None,
             cap_bytes,
+            prior_cap_bytes: None,
             enabled: Some(enabled),
         }
     }

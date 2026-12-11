@@ -324,6 +324,19 @@
                     <input id="setDnsInput" class="dl-in" type="text" value="1.1.1.1, 8.8.8.8" placeholder="1.1.1.1, 8.8.8.8" onchange="pushUpdate()" style="flex:0 0 165px;width:165px;padding:4px 8px;font-size:11px;font-family:var(--mono);text-align:right;" />
                   </div>
                   <div class="set-row">
+                    <div>
+                      <div class="set-lbl">Data-Cap Reset Period</div>
+                      <div class="set-sub" id="capPeriodSub">Persists per-adapter GB usage across reboots</div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                      <div class="seg-group" role="group" aria-label="Data-Cap Reset Period">
+                        <button id="capPeriodDaily" class="seg-btn active" onclick="setCapPeriod('daily')">Daily</button>
+                        <button id="capPeriodMonthly" class="seg-btn" onclick="setCapPeriod('monthly')">Monthly</button>
+                      </div>
+                      <button class="btn-flat" style="padding:4px 9px;font-size:10px;font-family:var(--mono);" onclick="resetCapUsage()" title="Reset persisted daily &amp; monthly GB counters to 0">Reset</button>
+                    </div>
+                  </div>
+                  <div class="set-row">
                     <div><div class="set-lbl">Privacy Mask (HIDE IP)</div><div class="set-sub">Mask local and public IP addresses in the UI</div></div>
                     <button id="hideIpBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);" onclick="toggleHideIp()">OFF</button>
                   </div>
@@ -446,9 +459,9 @@
                     </div>
                   </div>
                   <div class="set-row">
-                    <div><div class="set-lbl">About DualNet</div><div class="set-sub" id="updateStatus">v2.2.0 — Zero-VPS Multi-WAN Load Balancer &amp; Downloader</div></div>
+                    <div><div class="set-lbl">About DualNet</div><div class="set-sub" id="updateStatus">v2.2.1 — Zero-VPS Multi-WAN Load Balancer &amp; Downloader</div></div>
                     <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-                      <span style="font-family:var(--mono);font-size:10px;color:var(--emerald);font-weight:700;">v2.2.0</span>
+                      <span style="font-family:var(--mono);font-size:10px;color:var(--emerald);font-weight:700;">v2.2.1</span>
                       <button id="checkUpdateBtn" class="btn-flat" style="padding:4px 10px;font-size:10px;font-family:var(--mono);white-space:nowrap;" onclick="checkUpdates(true)">Check Updates</button>
                     </div>
                   </div>

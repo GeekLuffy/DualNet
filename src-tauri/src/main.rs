@@ -5,6 +5,7 @@ mod net;
 mod proxy;
 mod sysproxy;
 mod tun;
+mod usage;
 
 use downloader::{default_download_dir, DownloadManager, DownloadSnapshot};
 
@@ -17,16 +18,40 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, State, WindowEvent};
+use usage::{current_day_month, UsageStore};
 
 struct AppState {
     controller: Arc<ProxyController>,
     downloads: Arc<DownloadManager>,
     config_path: PathBuf,
+    usage_path: PathBuf,
+    usage: Arc<Mutex<UsageStore>>,
     auto_start_tun: AtomicBool,
+}
+
+fn flush_usage_store(
+    controller: &ProxyController,
+    usage: &Mutex<UsageStore>,
+    path: &PathBuf,
+) -> bool {
+    let deltas = controller.drain_unflushed_usage();
+    let (day, month) = current_day_month();
+    let mut store = usage.lock().unwrap();
+    let mut changed = store.rollover_all(&day, &month);
+    for (name, delta) in deltas {
+        if delta > 0 {
+            store.add_delta(&name, delta, &day, &month);
+            changed = true;
+        }
+    }
+    if changed {
+        store.save(path);
+    }
+    changed
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,7 +148,7 @@ fn take_auto_start_tun(state: State<AppState>) -> bool {
 async fn start_proxy(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-    interfaces: Vec<InterfaceConfigInput>,
+    mut interfaces: Vec<InterfaceConfigInput>,
     port: u16,
     auto_weight: Option<bool>,
     tun_mode: Option<bool>,
@@ -166,6 +191,15 @@ async fn start_proxy(
         return Ok(port);
     }
 
+    flush_usage_store(&state.controller, &state.usage, &state.usage_path);
+    {
+        let store = state.usage.lock().unwrap();
+        for iface in &mut interfaces {
+            let key = iface.name.as_deref().unwrap_or(&iface.ip);
+            iface.prior_cap_bytes = Some(store.prior_bytes_for(key));
+        }
+    }
+
     state.controller.set_strategy(&strat);
     state.controller.set_rules(rule_list);
     state.controller.set_dns_servers(&dns_str);
@@ -175,7 +209,42 @@ async fn start_proxy(
 
 #[tauri::command]
 fn stop_proxy(state: State<AppState>) {
+    flush_usage_store(&state.controller, &state.usage, &state.usage_path);
     state.controller.stop();
+}
+
+#[tauri::command]
+fn get_usage_history(state: State<AppState>) -> UsageStore {
+    flush_usage_store(&state.controller, &state.usage, &state.usage_path);
+    state.usage.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn set_cap_period(state: State<AppState>, period: String) -> UsageStore {
+    flush_usage_store(&state.controller, &state.usage, &state.usage_path);
+    let norm = if period == "monthly" { "monthly" } else { "daily" }.to_string();
+    let (snapshot, prior_map) = {
+        let mut store = state.usage.lock().unwrap();
+        store.cap_period = norm;
+        store.save(&state.usage_path);
+        (store.clone(), store.prior_map())
+    };
+    state.controller.set_prior_cap_bytes(&prior_map);
+    snapshot
+}
+
+#[tauri::command]
+fn reset_usage_history(state: State<AppState>, name: Option<String>) -> UsageStore {
+    flush_usage_store(&state.controller, &state.usage, &state.usage_path);
+    let (day, month) = current_day_month();
+    let snapshot = {
+        let mut store = state.usage.lock().unwrap();
+        store.reset(name.as_deref(), &day, &month);
+        store.save(&state.usage_path);
+        store.clone()
+    };
+    state.controller.reset_cap_usage(name.as_deref());
+    snapshot
 }
 
 #[tauri::command]
@@ -463,17 +532,32 @@ fn main() {
         .setup(move |app| {
             sysproxy::cleanup_orphan_system_proxy();
             tun::cleanup_orphan_routes();
-            let cfg_path = app
+            let cfg_dir = app
                 .path()
                 .app_config_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join("config.json");
+                .unwrap_or_else(|_| PathBuf::from("."));
+            let cfg_path = cfg_dir.join("config.json");
+            let usage_path = cfg_dir.join("usage.json");
+            let usage = Arc::new(Mutex::new(UsageStore::load(&usage_path)));
+
+            let flush_ctrl = controller.clone();
+            let flush_usage = usage.clone();
+            let flush_path = usage_path.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                    flush_usage_store(&flush_ctrl, &flush_usage, &flush_path);
+                }
+            });
+
             let auto_tun_flag = std::env::args().any(|a| a == "--auto-tun");
             let minimized_flag = std::env::args().any(|a| a == "--minimized");
             app.manage(AppState {
                 controller: controller.clone(),
                 downloads: downloads.clone(),
                 config_path: cfg_path,
+                usage_path: usage_path.clone(),
+                usage: usage.clone(),
                 auto_start_tun: AtomicBool::new(auto_tun_flag),
             });
 
@@ -506,6 +590,7 @@ fn main() {
                         }
                     }
                     "quit" => {
+                        flush_usage_store(&ctrl_exit, &usage, &usage_path);
                         ctrl_exit.stop();
                         app_handle.exit(0);
                     }
@@ -540,6 +625,9 @@ fn main() {
             get_interfaces,
             get_status,
             get_config,
+            get_usage_history,
+            set_cap_period,
+            reset_usage_history,
             take_auto_start_tun,
             start_proxy,
             stop_proxy,

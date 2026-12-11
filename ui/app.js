@@ -5,6 +5,7 @@ const LIGHT_COLORS = ["#059669", "#2563eb", "#d97706", "#0284c7", "#e11d48"];
 function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
 function getColors() { return document.documentElement.getAttribute("data-theme") === "light" ? LIGHT_COLORS : DARK_COLORS; }
 
+let usageHistory = { cap_period: "daily", adapters: {} };
 let nicAliases = {};
 try { nicAliases = JSON.parse(localStorage.getItem("dualnet.aliases") || "{}") || {}; } catch {}
 function displayNicName(raw) {
@@ -627,6 +628,7 @@ async function loadInterfaces() {
   }
 
   detected = await invoke("get_interfaces");
+  await refreshUsageHistory();
   document.getElementById("nicCount").textContent = detected.length;
   for (const d of detected) {
     if (!selectedState[d.name]) {
@@ -673,7 +675,15 @@ function renderNics(liveStats = []) {
 
   detected.forEach((d, idx) => {
     const st = selectedState[d.name] || { enabled: false, weight: 1, max_gb: 0 };
-    const live = map[d.name] || { rx_mbps: 0, tx_mbps: 0, active_conns: 0, rx_bytes: 0, tx_bytes: 0, cap_bytes: 0, cap_reached: false, cooldown_sec: 0, online: true, ip: d.ip };
+    const uHist = usageHistory.adapters?.[d.name] || { daily_bytes: 0, monthly_bytes: 0, total_bytes: 0 };
+    const priorUsed = usageHistory.cap_period === "monthly" ? (uHist.monthly_bytes || 0) : (uHist.daily_bytes || 0);
+    const cfgCapBytes = st.max_gb > 0 ? Math.round(st.max_gb * 1024 * 1024 * 1024) : 0;
+    const live = map[d.name] || { rx_mbps: 0, tx_mbps: 0, active_conns: 0, rx_bytes: 0, tx_bytes: 0, cap_bytes: cfgCapBytes, cap_used_bytes: priorUsed, cap_reached: cfgCapBytes > 0 && priorUsed >= cfgCapBytes, cooldown_sec: 0, online: true, ip: d.ip };
+    const capUsed = live.cap_used_bytes ?? (live.rx_bytes + live.tx_bytes);
+    const capTot = live.cap_bytes > 0 ? live.cap_bytes : cfgCapBytes;
+    const capPct = capTot > 0 ? Math.min(100, (capUsed / capTot) * 100) : 0;
+    const capCol = capPct >= 100 ? "var(--rose)" : (capPct >= 80 ? "var(--amber)" : "var(--emerald)");
+    const capTip = `Today: ${fmtBytes(uHist.daily_bytes || 0)} • Month: ${fmtBytes(uHist.monthly_bytes || 0)}`;
     const b = nicBadge(live, st);
 
     const colors = getColors();
@@ -701,10 +711,10 @@ function renderNics(liveStats = []) {
       <div class="nic-stats">
         <div><div class="ns-k">DOWN</div><div class="ns-v" id="rx-${idx}">${live.rx_mbps.toFixed(1)} M</div></div>
         <div><div class="ns-k">UP</div><div class="ns-v" id="tx-${idx}">${live.tx_mbps.toFixed(1)} M</div></div>
-        <div><div class="ns-k">CONN / RX</div><div class="ns-v" id="cd-${idx}">${live.active_conns} / ${fmtBytes(live.rx_bytes)}</div></div>
+        <div><div class="ns-k">CONN / RX</div><div class="ns-v" id="cd-${idx}" title="${capTip}">${capTot > 0 ? `${fmtBytes(capUsed)} / ${fmtBytes(capTot)}` : `${live.active_conns} / ${fmtBytes(live.rx_bytes)}`}</div></div>
       </div>
       <canvas id="sp-${idx}" class="nic-spark"></canvas>
-      <div class="cap-bar ${live.cap_bytes > 0 ? "show" : ""}" id="cb-${idx}"><div class="cap-fill" id="cf-${idx}"></div></div>
+      <div class="cap-bar ${capTot > 0 ? "show" : ""}" id="cb-${idx}" title="${capTip}"><div class="cap-fill" id="cf-${idx}" style="width:${capPct.toFixed(1)}%;background:${capCol};"></div></div>
       <div class="nic-foot">
         <span>Share <strong id="wv-${idx}" style="color:var(--text)">${st.weight}x</strong> · Cap ${st.max_gb > 0 ? st.max_gb + "G" : "∞"}</span>
         <div style="display:flex;gap:5px;">
@@ -758,6 +768,41 @@ function setW(name, idx, v) {
   renderSplitBar();
   pushUpdate();
 }
+function renderCapPeriod() {
+  const p = usageHistory?.cap_period === "monthly" ? "monthly" : "daily";
+  const dBtn = document.getElementById("capPeriodDaily");
+  const mBtn = document.getElementById("capPeriodMonthly");
+  if (dBtn) dBtn.classList.toggle("active", p === "daily");
+  if (mBtn) mBtn.classList.toggle("active", p === "monthly");
+}
+
+async function refreshUsageHistory() {
+  if (!invoke) return;
+  try {
+    usageHistory = await invoke("get_usage_history");
+    renderCapPeriod();
+  } catch (e) {}
+}
+
+async function setCapPeriod(period) {
+  if (!invoke) return;
+  try {
+    usageHistory = await invoke("set_cap_period", { period });
+    renderCapPeriod();
+    renderNics(lastIfaces);
+    showToast(`Data-cap period set to ${period === "monthly" ? "Monthly" : "Daily"}`);
+  } catch (e) {}
+}
+
+async function resetCapUsage() {
+  if (!invoke) return;
+  try {
+    usageHistory = await invoke("reset_usage_history", { name: null });
+    renderNics(lastIfaces);
+    showToast("Persisted daily & monthly cap usage reset to 0");
+  } catch (e) {}
+}
+
 function setC(name, v) {
   if (selectedState[name]) selectedState[name].max_gb = Math.max(0, parseFloat(v) || 0);
   pushUpdate();
@@ -978,6 +1023,7 @@ async function toggleProxy() {
     if (btn) { btn.disabled = true; btn.textContent = "Stopping..."; }
     try {
       await invoke("stop_proxy");
+      await refreshUsageHistory();
     } finally {
       if (btn) btn.disabled = false;
       poll();
@@ -1096,7 +1142,7 @@ async function poll() {
       const cf = document.getElementById("cf-" + idx);
       if (rxEl) rxEl.textContent = live.rx_mbps.toFixed(1) + " M";
       if (txEl) txEl.textContent = live.tx_mbps.toFixed(1) + " M";
-      const used = live.rx_bytes + live.tx_bytes;
+      const used = live.cap_used_bytes ?? (live.rx_bytes + live.tx_bytes);
       if (cdEl) cdEl.textContent = live.cap_bytes > 0
         ? `${fmtBytes(used)} / ${fmtBytes(live.cap_bytes)}`
         : `${live.active_conns} / ${fmtBytes(live.rx_bytes)}`;
