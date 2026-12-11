@@ -120,18 +120,16 @@ pub(crate) fn parse_dns_response_ips(pkt: &[u8]) -> Option<(String, Vec<IpAddr>)
 mod imp {
     use super::*;
     use crate::net::bind_udp_bound;
-    use ipstack::{IpStack, IpStackConfig, IpStackStream};
+    use futures_util::{SinkExt, StreamExt};
+    use netstack_smoltcp::StackBuilder;
+    use std::collections::HashMap;
     use std::ffi::OsStr;
-    use std::io;
     use std::net::SocketAddr;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::process::CommandExt;
-    use std::pin::Pin;
     use std::process::Command;
     use std::sync::atomic::Ordering;
-    use std::task::{Context, Poll};
     use std::time::Duration;
-    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
     use tokio::sync::mpsc;
 
     const WINTUN_DLL: &[u8] = include_bytes!("../bin/wintun.dll");
@@ -188,64 +186,6 @@ mod imp {
             Ok(())
         } else {
             Err("Administrator UAC prompt was cancelled.".into())
-        }
-    }
-
-    struct WintunDevice {
-        rx: mpsc::UnboundedReceiver<Vec<u8>>,
-        pending: Vec<u8>,
-        pos: usize,
-        session: Arc<wintun::Session>,
-    }
-
-    impl AsyncRead for WintunDevice {
-        fn poll_read(
-            mut self: Pin<&mut Self>,
-            cx: &mut Context<'_>,
-            buf: &mut ReadBuf<'_>,
-        ) -> Poll<io::Result<()>> {
-            if self.pos >= self.pending.len() {
-                self.pending.clear();
-                self.pos = 0;
-                match self.rx.poll_recv(cx) {
-                    Poll::Ready(Some(pkt)) => self.pending = pkt,
-                    Poll::Ready(None) => return Poll::Ready(Ok(())),
-                    Poll::Pending => return Poll::Pending,
-                }
-            }
-            let avail = &self.pending[self.pos..];
-            let take = buf.remaining().min(avail.len());
-            buf.put_slice(&avail[..take]);
-            self.pos += take;
-            Poll::Ready(Ok(()))
-        }
-    }
-
-    impl AsyncWrite for WintunDevice {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-            buf: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            let Ok(len) = u16::try_from(buf.len()) else {
-                return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidInput, "packet too large")));
-            };
-            match self.session.allocate_send_packet(len) {
-                Ok(mut pkt) => {
-                    pkt.bytes_mut().copy_from_slice(buf);
-                    self.session.send_packet(pkt);
-                    Poll::Ready(Ok(buf.len()))
-                }
-                Err(e) => Poll::Ready(Err(io::Error::new(io::ErrorKind::Other, format!("{e:?}")))),
-            }
-        }
-
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-
-        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
         }
     }
 
@@ -405,7 +345,7 @@ mod imp {
             ]);
         }
 
-        let (pkt_tx, pkt_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (pkt_tx, mut pkt_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let rx_sess = session.clone();
         std::thread::spawn(move || {
             while let Ok(pkt) = rx_sess.receive_blocking() {
@@ -415,78 +355,160 @@ mod imp {
             }
         });
 
-        let device = WintunDevice {
-            rx: pkt_rx,
-            pending: Vec::new(),
-            pos: 0,
-            session: session.clone(),
-        };
+        let (stack, runner, udp_socket, tcp_listener) = StackBuilder::default()
+            .enable_tcp(true)
+            .enable_udp(true)
+            .mtu(1500)
+            .tcp_recv_buffer_size(512 * 1024)
+            .tcp_send_buffer_size(512 * 1024)
+            .build()
+            .map_err(|e| format!("Failed to build smoltcp stack: {e}"))?;
 
-        let mut cfg = IpStackConfig::default();
-        let _ = cfg.mtu(1500);
-        cfg.udp_timeout(Duration::from_secs(60));
-        let mut ip_stack = IpStack::new(cfg, device);
+        let (mut stack_sink, mut stack_stream) = stack.split();
 
-        core.record_event("info", format!("System-Wide TUN active on {ADAPTER_NAME} (198.18.0.1, if {if_idx})"));
+        if let Some(runner) = runner {
+            let r_core = core.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = r_core.shutdown.notified() => {}
+                    res = runner => {
+                        if let Err(e) = res {
+                            r_core.record_event("warn", format!("TUN TCP runner error: {e}"));
+                        }
+                    }
+                }
+            });
+        }
 
-        let tun_core = core.clone();
+        // Wintun -> smoltcp stack
+        let in_core = core.clone();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
-                    _ = tun_core.shutdown.notified() => break,
-                    res = ip_stack.accept() => {
-                        let stream = match res {
-                            Ok(s) => s,
-                            Err(e) => {
-                                tun_core.record_event("warn", format!("TUN accept error: {e}"));
-                                continue;
-                            }
-                        };
-                        let c = tun_core.clone();
-                        match stream {
-                            IpStackStream::Tcp(tcp) => {
-                                let peer = tcp.peer_addr();
-                                if should_bypass_tun(peer) || (peer.is_ipv6() && !c.has_ipv6_uplink()) {
-                                    continue;
-                                }
-                                let src_port = tcp.local_addr().port();
-                                tokio::spawn(async move {
-                                    let app_name = crate::net::lookup_process_for_tcp_port(src_port);
-                                    let domain = c.lookup_dns_host(&peer.ip());
-                                    let rule_key = domain
-                                        .as_deref()
-                                        .map(|d| d.to_string())
-                                        .unwrap_or_else(|| peer.ip().to_string());
-                                    let host_disp = domain
-                                        .unwrap_or_else(|| peer.ip().to_string());
-                                    let live_host = crate::proxy::format_live_host(
-                                        app_name.as_deref(),
-                                        &host_disp,
-                                        peer.port(),
-                                    );
-                                    if let Some((remote, iface)) = c
-                                        .open_balanced_connection_with_app(&[peer], Some(&rule_key), app_name.as_deref())
-                                        .await
-                                    {
-                                        c.pipe_bidirectional_for(tcp, remote, iface, &live_host).await;
-                                    }
-                                });
-                            }
-                            IpStackStream::Udp(mut udp) => {
-                                let peer = udp.peer_addr();
-                                if should_bypass_tun(peer) {
-                                    continue;
-                                }
-                                tokio::spawn(async move {
-                                    handle_tun_udp(&mut udp, peer, &c).await;
-                                });
-                            }
-                            _ => {}
+                    _ = in_core.shutdown.notified() => break,
+                    pkt = pkt_rx.recv() => {
+                        let Some(pkt) = pkt else { break; };
+                        if stack_sink.send(pkt).await.is_err() {
+                            break;
                         }
                     }
                 }
             }
         });
+
+        // smoltcp stack -> Wintun
+        let out_core = core.clone();
+        let tx_sess = session.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = out_core.shutdown.notified() => break,
+                    item = stack_stream.next() => {
+                        let Some(Ok(pkt)) = item else { break; };
+                        let Ok(len) = u16::try_from(pkt.len()) else { continue; };
+                        if let Ok(mut wp) = tx_sess.allocate_send_packet(len) {
+                            wp.bytes_mut().copy_from_slice(&pkt);
+                            tx_sess.send_packet(wp);
+                        }
+                    }
+                }
+            }
+        });
+
+        core.record_event("info", format!("System-Wide TUN (smoltcp 512KB window) active on {ADAPTER_NAME} (198.18.0.1, if {if_idx})"));
+
+        if let Some(mut tcp_listener) = tcp_listener {
+            let tcp_core = core.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = tcp_core.shutdown.notified() => break,
+                        stream = tcp_listener.next() => {
+                            let Some((tcp, local_addr, peer)) = stream else { break; };
+                            if should_bypass_tun(peer) || (peer.is_ipv6() && !tcp_core.has_ipv6_uplink()) {
+                                continue;
+                            }
+                            let src_port = local_addr.port();
+                            let c = tcp_core.clone();
+                            tokio::spawn(async move {
+                                let app_name = crate::net::lookup_process_for_tcp_port(src_port);
+                                let domain = c.lookup_dns_host(&peer.ip());
+                                let rule_key = domain
+                                    .as_deref()
+                                    .map(|d| d.to_string())
+                                    .unwrap_or_else(|| peer.ip().to_string());
+                                let host_disp = domain.unwrap_or_else(|| peer.ip().to_string());
+                                let live_host = crate::proxy::format_live_host(
+                                    app_name.as_deref(),
+                                    &host_disp,
+                                    peer.port(),
+                                );
+                                if let Some((remote, iface)) = c
+                                    .open_balanced_connection_with_app(&[peer], Some(&rule_key), app_name.as_deref())
+                                    .await
+                                {
+                                    c.pipe_bidirectional_for(tcp, remote, iface, &live_host).await;
+                                }
+                            });
+                        }
+                    }
+                }
+            });
+        }
+
+        if let Some(udp_socket) = udp_socket {
+            let (mut udp_rx, mut udp_tx) = udp_socket.split();
+            let (udp_out_tx, mut udp_out_rx) = mpsc::channel::<(Vec<u8>, SocketAddr, SocketAddr)>(1024);
+            let out_u_core = core.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = out_u_core.shutdown.notified() => break,
+                        msg = udp_out_rx.recv() => {
+                            let Some(msg) = msg else { break; };
+                            if udp_tx.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+
+            let udp_core = core.clone();
+            tokio::spawn(async move {
+                let mut sessions: HashMap<(SocketAddr, SocketAddr), mpsc::Sender<Vec<u8>>> = HashMap::new();
+                let (closed_tx, mut closed_rx) = mpsc::unbounded_channel::<(SocketAddr, SocketAddr)>();
+                loop {
+                    tokio::select! {
+                        _ = udp_core.shutdown.notified() => break,
+                        Some(key) = closed_rx.recv() => {
+                            sessions.remove(&key);
+                        }
+                        pkt = udp_rx.next() => {
+                            let Some((data, local, peer)) = pkt else { break; };
+                            if should_bypass_tun(peer) || (peer.is_ipv6() && !udp_core.has_ipv6_uplink()) {
+                                continue;
+                            }
+                            let key = (local, peer);
+                            if let Some(tx) = sessions.get(&key) {
+                                if tx.try_send(data.clone()).is_ok() {
+                                    continue;
+                                }
+                                sessions.remove(&key);
+                            }
+                            let (sess_tx, sess_rx) = mpsc::channel::<Vec<u8>>(128);
+                            sessions.insert(key, sess_tx);
+                            let c = udp_core.clone();
+                            let out_tx = udp_out_tx.clone();
+                            let cl_tx = closed_tx.clone();
+                            tokio::spawn(async move {
+                                handle_tun_udp_session(local, peer, data, sess_rx, out_tx, cl_tx, &c).await;
+                            });
+                        }
+                    }
+                }
+            });
+        }
 
         Ok(TunHandle {
             session,
@@ -495,15 +517,16 @@ mod imp {
         })
     }
 
-    async fn handle_tun_udp(
-        udp: &mut ipstack::IpStackUdpStream,
+    async fn handle_tun_udp_session(
+        local: SocketAddr,
         peer: SocketAddr,
+        first_pkt: Vec<u8>,
+        mut rx: mpsc::Receiver<Vec<u8>>,
+        udp_out_tx: mpsc::Sender<(Vec<u8>, SocketAddr, SocketAddr)>,
+        closed_tx: mpsc::UnboundedSender<(SocketAddr, SocketAddr)>,
         core: &Arc<ServerCore>,
     ) {
-        if peer.is_ipv6() && !core.has_ipv6_uplink() {
-            return;
-        }
-        let app_name = crate::net::lookup_process_for_udp_port(udp.local_addr().port());
+        let app_name = crate::net::lookup_process_for_udp_port(local.port());
         let domain = core.lookup_dns_host(&peer.ip());
         let rule_key = domain
             .as_deref()
@@ -518,6 +541,7 @@ mod imp {
         let mut order = core.next_interface_order_for(Some(&rule_key));
         if let Some(rule) = core.find_matching_rule(&[app_name.as_deref().unwrap_or(""), &rule_key]) {
             if !core.apply_rule_order(&mut order, rule) {
+                let _ = closed_tx.send((local, peer));
                 return;
             }
         }
@@ -525,41 +549,57 @@ mod imp {
             .into_iter()
             .find(|i| i.bind_addr_for(peer).is_some())
         else {
+            let _ = closed_tx.send((local, peer));
             return;
         };
         let Some(local_ip) = iface.bind_addr_for(peer) else {
+            let _ = closed_tx.send((local, peer));
             return;
         };
         let Ok(sock) = bind_udp_bound(local_ip) else {
             iface.failures.fetch_add(1, Ordering::Relaxed);
+            let _ = closed_tx.send((local, peer));
             return;
         };
         if sock.connect(peer).await.is_err() {
             iface.failures.fetch_add(1, Ordering::Relaxed);
+            let _ = closed_tx.send((local, peer));
             return;
         }
         iface.active_conns.fetch_add(1, Ordering::Relaxed);
         iface.total_conns.fetch_add(1, Ordering::Relaxed);
         let (conn_id, conn_rx, conn_tx) = core.insert_live_conn(&live_host, &iface.label);
 
-        let mut up_buf = vec![0u8; 16_384];
+        if sock.send(&first_pkt).await.is_ok() {
+            let n = first_pkt.len() as u64;
+            iface.tx_bytes.fetch_add(n, Ordering::Relaxed);
+            conn_tx.fetch_add(n, Ordering::Relaxed);
+        } else {
+            iface.failures.fetch_add(1, Ordering::Relaxed);
+            core.remove_live_conn(conn_id);
+            iface.active_conns.fetch_sub(1, Ordering::Relaxed);
+            let _ = closed_tx.send((local, peer));
+            return;
+        }
+
         let mut dn_buf = vec![0u8; 16_384];
         loop {
             tokio::select! {
                 _ = core.reset_notify.notified() => break,
                 _ = core.shutdown.notified() => break,
-                res = tokio::time::timeout(Duration::from_secs(60), udp.read(&mut up_buf)) => {
+                res = tokio::time::timeout(Duration::from_secs(60), rx.recv()) => {
                     match res {
-                        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
-                        Ok(Ok(n)) => {
-                            if sock.send(&up_buf[..n]).await.is_ok() {
-                                iface.tx_bytes.fetch_add(n as u64, Ordering::Relaxed);
-                                conn_tx.fetch_add(n as u64, Ordering::Relaxed);
+                        Ok(Some(pkt)) => {
+                            if sock.send(&pkt).await.is_ok() {
+                                let n = pkt.len() as u64;
+                                iface.tx_bytes.fetch_add(n, Ordering::Relaxed);
+                                conn_tx.fetch_add(n, Ordering::Relaxed);
                             } else {
                                 iface.failures.fetch_add(1, Ordering::Relaxed);
                                 break;
                             }
                         }
+                        Ok(None) | Err(_) => break,
                     }
                 }
                 res = sock.recv(&mut dn_buf) => {
@@ -571,7 +611,7 @@ mod imp {
                                     core.record_dns_mappings(&qname, &ips);
                                 }
                             }
-                            if udp.write_all(&dn_buf[..n]).await.is_err() {
+                            if udp_out_tx.send((dn_buf[..n].to_vec(), peer, local)).await.is_err() {
                                 break;
                             }
                             iface.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
@@ -583,6 +623,7 @@ mod imp {
         }
         core.remove_live_conn(conn_id);
         iface.active_conns.fetch_sub(1, Ordering::Relaxed);
+        let _ = closed_tx.send((local, peer));
     }
 }
 
