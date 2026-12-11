@@ -1,4 +1,26 @@
-﻿function drawPipeline() {
+﻿function roundRectPath(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function cubicPt(p0, p1, p2, p3, t) {
+  const u = 1 - t;
+  return {
+    x: u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x,
+    y: u * u * u * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * p3.y,
+  };
+}
+
+function drawPipeline() {
   const canvas = document.getElementById("pipeCanvas");
   const rect = canvas.getBoundingClientRect();
   if (rect.width < 20 || rect.height < 20) return;
@@ -19,68 +41,87 @@
 
   const colors = getColors();
   const surfCol = cssVar("--surface") || "#0b0c10";
+  const lineCol = cssVar("--line") || "#1d212b";
   const lineHi = cssVar("--line-hi") || "#2f3646";
   const textCol = cssVar("--text") || "#f3f4f6";
   const mutedCol = cssVar("--muted") || "#71788a";
   const emCol = cssVar("--emerald") || "#10b981";
 
-  // Draw links & animated pulses
+  const pillH = nodes.length >= 3 ? 22 : 26;
+  const halfH = pillH / 2;
+  const padY = Math.max(halfH + 6, h * 0.2);
+  const spanY = Math.max(1, h - padY * 2);
+
   nodes.forEach((n, idx) => {
-    const y = ((idx + 1) / (nodes.length + 1)) * h;
+    const y = nodes.length === 1 ? h / 2 : padY + (idx / (nodes.length - 1)) * spanY;
     const rate = n.rx_mbps + n.tx_mbps;
+    const isFlowing = running && rate > 0.05;
     const color = (!running || !n.online || n.cap_reached) ? lineHi : colors[idx % colors.length];
 
-    ctx.strokeStyle = color;
-    ctx.lineWidth = rate > 0.1 ? 2 : 1.25;
-    ctx.globalAlpha = rate > 0.1 ? 0.9 : 0.65;
+    const sx = leftX + 56, mxL = midX - 94, mxR = midX + 94, ex = rightX - 56;
+    const grad = ctx.createLinearGradient(sx, h / 2, ex, h / 2);
+    grad.addColorStop(0, isFlowing ? emCol : color);
+    grad.addColorStop(0.5, color);
+    grad.addColorStop(1, isFlowing ? emCol : color);
+
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = isFlowing ? 1.8 : 1.15;
+    ctx.globalAlpha = isFlowing ? 0.85 : 0.45;
     ctx.beginPath();
-    ctx.moveTo(leftX + 54, h / 2);
-    ctx.bezierCurveTo(leftX + 120, h / 2, midX - 120, y, midX - 92, y);
-    ctx.moveTo(midX + 92, y);
-    ctx.bezierCurveTo(midX + 120, y, rightX - 120, h / 2, rightX - 54, h / 2);
+    ctx.moveTo(sx, h / 2);
+    ctx.bezierCurveTo(sx + 56, h / 2, mxL - 56, y, mxL, y);
+    ctx.moveTo(mxR, y);
+    ctx.bezierCurveTo(mxR + 56, y, ex - 56, h / 2, ex, h / 2);
     ctx.stroke();
     ctx.globalAlpha = 1;
 
-    if (running && rate > 0.05) {
-      const speed = Math.min(0.06, 0.012 + rate * 0.0005);
-      for (let p = 0; p < 3; p++) {
-        const t = ((animPhase * (1 + idx * 0.12) * (speed * 38)) + p / 3) % 1;
-        const px = (leftX + 54) + (rightX - 54 - (leftX + 54)) * t;
-        const py = t < 0.5 ? h / 2 + (y - h / 2) * (t * 2) : y + (h / 2 - y) * ((t - 0.5) * 2);
+    if (isFlowing) {
+      const speed = Math.min(0.055, 0.012 + rate * 0.0005);
+      for (let p = 0; p < 2; p++) {
+        const t = ((animPhase * (1 + idx * 0.12) * (speed * 34)) + p / 2) % 1;
+        const pt = t < 0.5
+          ? cubicPt({ x: sx, y: h / 2 }, { x: sx + 56, y: h / 2 }, { x: mxL - 56, y }, { x: mxL, y }, t * 2)
+          : cubicPt({ x: mxR, y }, { x: mxR + 56, y }, { x: ex - 56, y: h / 2 }, { x: ex, y: h / 2 }, (t - 0.5) * 2);
         ctx.fillStyle = color;
-        ctx.beginPath(); ctx.arc(px, py, 2.5, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(pt.x, pt.y, 2.2, 0, Math.PI * 2); ctx.fill();
       }
     }
 
-    // Two-line middle uplink node
+    // Crisp rounded middle uplink pill (no heavy neon blur)
     ctx.fillStyle = surfCol;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1;
-    ctx.fillRect(midX - 92, y - 14, 184, 28);
-    ctx.strokeRect(midX - 92, y - 14, 184, 28);
+    ctx.strokeStyle = isFlowing ? color : lineHi;
+    ctx.lineWidth = isFlowing ? 1.35 : 1;
+    roundRectPath(ctx, mxL, y - halfH, 188, pillH, 6);
+    ctx.fill();
+    ctx.stroke();
+
     ctx.textAlign = "center";
     ctx.fillStyle = textCol;
-    ctx.font = "bold 10px monospace";
-    ctx.fillText(n.label.slice(0, 18), midX, y - 2);
+    ctx.font = "600 10px 'Segoe UI', sans-serif";
+    const dispLabel = typeof displayNicName === "function" ? displayNicName(n.name || n.label) : n.label;
+    ctx.fillText(dispLabel.slice(0, 18), midX, y - 2);
     ctx.fillStyle = mutedCol;
-    ctx.font = "9px monospace";
+    ctx.font = "9.5px monospace";
     const pct = totalRate > 0.05 ? `${((rate / totalRate) * 100).toFixed(0)}%` : "0%";
-    ctx.fillText(`${pct} · ${rate.toFixed(1)} Mbps`, midX, y + 10);
+    ctx.fillText(`${pct} · ${rate.toFixed(1)} Mbps`, midX, y + 9);
   });
 
-  // Left & Right endpoint boxes
+  // Left & Right rounded endpoint pills
   const drawEnd = (cx, lbl, sub) => {
     ctx.fillStyle = surfCol;
-    ctx.strokeStyle = running ? emCol : lineHi;
-    ctx.fillRect(cx - 54, h / 2 - 15, 108, 30);
-    ctx.strokeRect(cx - 54, h / 2 - 15, 108, 30);
+    ctx.strokeStyle = running ? emCol : lineCol;
+    ctx.lineWidth = running ? 1.35 : 1;
+    roundRectPath(ctx, cx - 56, h / 2 - 15, 112, 30, 6);
+    ctx.fill();
+    ctx.stroke();
+
     ctx.fillStyle = textCol;
-    ctx.font = "bold 10px monospace";
+    ctx.font = "700 10px 'Segoe UI', sans-serif";
     ctx.textAlign = "center";
     ctx.fillText(lbl, cx, h / 2 - 2);
     ctx.fillStyle = mutedCol;
-    ctx.font = "9px monospace";
-    ctx.fillText(sub, cx, h / 2 + 10);
+    ctx.font = "9.5px monospace";
+    ctx.fillText(sub, cx, h / 2 + 9);
   };
   const leftLbl = routeMode === "tun" ? "SYSTEM TUN" : (routeMode === "sys" ? "SYS PROXY" : "CLIENT PROXY");
   const leftSub = routeMode === "tun" ? "ALL TRAFFIC" : (":" + (document.getElementById("portInput").value || 1080));
@@ -126,7 +167,8 @@ function drawChart(ifaces) {
   ifaces.forEach((i, idx) => {
     const c = colors[idx % colors.length];
     const cur = mode === "tx" ? i.tx_mbps : i.rx_mbps;
-    leg.innerHTML += `<span style="color:${c}">■ ${i.label} ${cur.toFixed(1)}M</span>`;
+    const disp = typeof displayNicName === "function" ? displayNicName(i.name || i.label) : i.label;
+    leg.innerHTML += `<span style="color:${c}">■ ${disp} ${cur.toFixed(1)}M</span>`;
     const arr = store[i.name] || [];
     if (arr.length < 2) return;
     const pts = arr.map((v, k) => ({ x: pL + (pW * k) / 59, y: pT + pH * (1 - v / maxV) }));
@@ -161,9 +203,10 @@ sc.addEventListener("mousemove", (e) => {
   hoverIdx = Math.min(59, Math.max(0, Math.round(((x - 42) / (r.width - 52)) * 59)));
   const store = mode === "tx" ? txHist : rxHist;
   const colors = getColors();
-  tip.innerHTML = `<div style="color:var(--muted)">t-${59 - hoverIdx}s</div>` + lastIfaces.map((i, idx) =>
-    `<div style="color:${colors[idx % colors.length]}">${i.label}: ${((store[i.name] || [])[hoverIdx] || 0).toFixed(2)} Mbps</div>`
-  ).join("");
+  tip.innerHTML = `<div style="color:var(--muted)">t-${59 - hoverIdx}s</div>` + lastIfaces.map((i, idx) => {
+    const disp = typeof displayNicName === "function" ? displayNicName(i.name || i.label) : i.label;
+    return `<div style="color:${colors[idx % colors.length]}">${disp}: ${((store[i.name] || [])[hoverIdx] || 0).toFixed(2)} Mbps</div>`;
+  }).join("");
   tip.style.display = "block";
   tip.style.left = Math.min(r.width - 140, Math.max(10, x + 10)) + "px";
   tip.style.top = "10px";
