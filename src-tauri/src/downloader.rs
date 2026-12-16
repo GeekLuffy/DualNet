@@ -319,18 +319,60 @@ impl DownloadManager {
     }
 }
 
-fn infer_filename(url: &str) -> String {
-    let clean = url.split('?').next().unwrap_or(url).split('#').next().unwrap_or(url);
-    let seg = clean.rsplit('/').next().unwrap_or("");
-    let sanitized: String = seg
+fn sanitize_filename(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\', ':']).next().unwrap_or(raw);
+    let mut clean: String = base
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
         .collect();
-    if sanitized.is_empty() {
-        "dualnet_download.bin".into()
-    } else {
-        sanitized
+    clean = clean.trim_matches('.').to_string();
+    if clean.len() > 180 {
+        clean.truncate(180);
+        clean = clean.trim_matches('.').to_string();
     }
+    let stem_upper = clean
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let is_win_reserved = matches!(
+        stem_upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if clean.is_empty() || clean.chars().all(|c| c == '.') {
+        "dualnet_download.bin".into()
+    } else if is_win_reserved {
+        format!("_{clean}")
+    } else {
+        clean
+    }
+}
+
+fn infer_filename(url: &str) -> String {
+    let clean = url.split('?').next().unwrap_or(url).split('#').next().unwrap_or(url);
+    let seg = clean.rsplit('/').next().unwrap_or("");
+    sanitize_filename(seg)
 }
 
 async fn run_download_task(
@@ -677,14 +719,9 @@ fn parse_content_disposition(header: &str) -> Option<String> {
     for part in header.split(';') {
         let p = part.trim();
         if let Some(rest) = p.strip_prefix("filename=").or_else(|| p.strip_prefix("FILENAME=")) {
-            let clean: String = rest
-                .trim_matches('"')
-                .trim_matches('\'')
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-                .collect();
-            if !clean.is_empty() {
-                return Some(clean);
+            let trimmed = rest.trim_matches('"').trim_matches('\'').trim();
+            if !trimmed.is_empty() {
+                return Some(sanitize_filename(trimmed));
             }
         }
     }
@@ -692,12 +729,13 @@ fn parse_content_disposition(header: &str) -> Option<String> {
 }
 
 fn unique_output_path(dir: &Path, filename: &str) -> (String, PathBuf) {
-    let candidate = dir.join(filename);
+    let safe_name = sanitize_filename(filename);
+    let candidate = dir.join(&safe_name);
     if !candidate.exists() {
-        return (filename.to_string(), candidate);
+        return (safe_name, candidate);
     }
-    let p = Path::new(filename);
-    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(filename);
+    let p = Path::new(&safe_name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(&safe_name);
     let ext = p.extension().and_then(|e| e.to_str());
     for i in 1..=999 {
         let next_name = match ext {
@@ -709,7 +747,16 @@ fn unique_output_path(dir: &Path, filename: &str) -> (String, PathBuf) {
             return (next_name, next_path);
         }
     }
-    (filename.to_string(), candidate)
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(1000);
+    let fallback_name = match ext {
+        Some(e) if !e.is_empty() => format!("{stem}_{ts}.{e}"),
+        _ => format!("{stem}_{ts}"),
+    };
+    let fallback_path = dir.join(&fallback_name);
+    (fallback_name, fallback_path)
 }
 
 pub fn default_download_dir() -> PathBuf {
@@ -880,5 +927,18 @@ mod tests {
         let (n3, _) = unique_output_path(&tmp_dir, "archive.zip");
         assert_eq!(n3, "archive (2).zip");
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn sanitize_filename_blocks_traversal_and_reserved_names() {
+        assert_eq!(sanitize_filename("../../etc/passwd"), "passwd");
+        assert_eq!(sanitize_filename(".."), "dualnet_download.bin");
+        assert_eq!(sanitize_filename("."), "dualnet_download.bin");
+        assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_filename("nul"), "_nul");
+        assert_eq!(
+            parse_content_disposition("attachment; filename=\"..\\..\\evil.exe\"").as_deref(),
+            Some("evil.exe")
+        );
     }
 }

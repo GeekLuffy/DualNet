@@ -1110,6 +1110,44 @@ fn parse_host_port(authority: &str, default_port: u16) -> (String, u16) {
     (s.to_string(), default_port)
 }
 
+const MAX_HTTP_LINE_BYTES: usize = 8192;
+
+async fn read_line_limited<R: AsyncBufReadExt + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Option<String> {
+    let mut buf = Vec::with_capacity(256);
+    let res = tokio::time::timeout(timeout, async {
+        loop {
+            let avail = reader.fill_buf().await.ok()?;
+            if avail.is_empty() {
+                return if buf.is_empty() { None } else { Some(()) };
+            }
+            if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+                let take = pos + 1;
+                if buf.len() + take > max_bytes {
+                    return None;
+                }
+                buf.extend_from_slice(&avail[..take]);
+                reader.consume(take);
+                return Some(());
+            }
+            let len = avail.len();
+            if buf.len() + len > max_bytes {
+                return None;
+            }
+            buf.extend_from_slice(avail);
+            reader.consume(len);
+        }
+    })
+    .await
+    .ok()
+    .flatten()?;
+    let _ = res;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
 async fn handle_http(
     first_byte: u8,
     client: TcpStream,
@@ -1117,16 +1155,9 @@ async fn handle_http(
     app_name: Option<String>,
 ) {
     let mut reader = BufReader::new(client);
-    let mut line = String::new();
-    if tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .unwrap_or(0)
-        == 0
-    {
+    let Some(line) = read_line_limited(&mut reader, MAX_HTTP_LINE_BYTES, Duration::from_secs(10)).await else {
         return;
-    }
+    };
     let full_line = format!("{}{}", first_byte as char, line);
     let parts: Vec<&str> = full_line.trim().split_whitespace().collect();
     if parts.len() < 3 {
@@ -1136,13 +1167,14 @@ async fn handle_http(
 
     let mut headers = Vec::new();
     let mut host_header = String::new();
+    let mut too_many_headers = true;
     for _ in 0..64 {
-        let mut hline = String::new();
-        if reader.read_line(&mut hline).await.unwrap_or(0) == 0 {
-            break;
-        }
+        let Some(hline) = read_line_limited(&mut reader, MAX_HTTP_LINE_BYTES, Duration::from_secs(10)).await else {
+            return;
+        };
         let trimmed = hline.trim_end_matches(&['\r', '\n'][..]);
         if trimmed.is_empty() {
+            too_many_headers = false;
             break;
         }
         let low = trimmed.to_lowercase();
@@ -1154,7 +1186,13 @@ async fn handle_http(
         }
         headers.push(trimmed.to_string());
     }
+    if too_many_headers {
+        let mut client = reader.into_inner();
+        let _ = client.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n").await;
+        return;
+    }
 
+    let buffered_tail = reader.buffer().to_vec();
     let mut client = reader.into_inner();
     if method == "CONNECT" {
         let (host, port) = parse_host_port(&target, 443);
@@ -1163,7 +1201,7 @@ async fn handle_http(
             let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n").await;
             return;
         }
-        let Some((remote, iface)) = core
+        let Some((mut remote, iface)) = core
             .open_balanced_connection_with_app(&targets, Some(&host), app_name.as_deref())
             .await
         else {
@@ -1173,6 +1211,13 @@ async fn handle_http(
         if client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.is_err() {
             iface.active_conns.fetch_sub(1, Ordering::Relaxed);
             return;
+        }
+        if !buffered_tail.is_empty() {
+            if remote.write_all(&buffered_tail).await.is_err() {
+                iface.active_conns.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+            iface.tx_bytes.fetch_add(buffered_tail.len() as u64, Ordering::Relaxed);
         }
         let live_host = format_live_host(app_name.as_deref(), &host, port);
         core.pipe_bidirectional_for(client, remote, iface, &live_host).await;
@@ -1210,6 +1255,13 @@ async fn handle_http(
             return;
         }
         iface.tx_bytes.fetch_add(req_out.len() as u64, Ordering::Relaxed);
+        if !buffered_tail.is_empty() {
+            if remote.write_all(&buffered_tail).await.is_err() {
+                iface.active_conns.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+            iface.tx_bytes.fetch_add(buffered_tail.len() as u64, Ordering::Relaxed);
+        }
         let live_host = format_live_host(app_name.as_deref(), &host, port);
         core.pipe_bidirectional_for(client, remote, iface, &live_host).await;
     }
@@ -2168,5 +2220,21 @@ mod tests {
             vec!["9.9.9.9", "192.168.1.1"]
         );
         assert_eq!(parse_dns_servers("not-an-ip"), vec!["1.1.1.1", "8.8.8.8"]);
+    }
+
+    #[tokio::test]
+    async fn http_proxy_rejects_oversized_request_line() {
+        let ctrl = ProxyController::new();
+        let port = ctrl
+            .start(vec![mk_cfg("127.0.0.1", "Primary", 1, None, true)], 0, false, false, false)
+            .await
+            .unwrap();
+        let mut s = TcpStream::connect(format!("127.0.0.1:{port}")).await.unwrap();
+        let huge = format!("GET http://example.com/{} HTTP/1.1\r\nHost: example.com\r\n\r\n", "a".repeat(12_000));
+        let _ = s.write_all(huge.as_bytes()).await;
+        let mut buf = [0u8; 64];
+        let n = s.read(&mut buf).await.unwrap_or(0);
+        assert_eq!(n, 0);
+        ctrl.stop();
     }
 }

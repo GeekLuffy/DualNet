@@ -336,24 +336,28 @@ fn open_downloads_folder(state: State<AppState>, save_dir: Option<String>) -> Re
         .or_else(|| load_config_file(&state.config_path).download_dir.map(PathBuf::from))
         .unwrap_or_else(default_download_dir);
     let _ = std::fs::create_dir_all(&dir);
+    let canon = std::fs::canonicalize(&dir).map_err(|e| format!("Invalid folder: {e}"))?;
+    if !canon.is_dir() {
+        return Err("Target path is not a directory.".into());
+    }
     #[cfg(target_os = "windows")]
     {
         std::process::Command::new("explorer")
-            .arg(&dir)
+            .arg(&canon)
             .spawn()
             .map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
-            .arg(&dir)
+            .arg(&canon)
             .spawn()
             .map_err(|e| e.to_string())?;
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         std::process::Command::new("xdg-open")
-            .arg(&dir)
+            .arg(&canon)
             .spawn()
             .map_err(|e| e.to_string())?;
     }
@@ -500,6 +504,7 @@ async fn check_for_updates() -> Result<UpdateCheckResult, String> {
     let latest_raw = json["tag_name"].as_str().unwrap_or("").trim().to_string();
     let release_url = json["html_url"]
         .as_str()
+        .filter(|u| u.starts_with("https://github.com/GeekLuffy/DualNet/"))
         .unwrap_or("https://github.com/GeekLuffy/DualNet/releases/latest")
         .to_string();
     let current = env!("CARGO_PKG_VERSION").to_string();

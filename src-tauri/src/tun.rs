@@ -52,6 +52,9 @@ fn read_dns_name(pkt: &[u8], mut off: usize) -> Option<(String, usize)> {
         if off + l > pkt.len() {
             return None;
         }
+        if labels.len() >= 128 {
+            return None;
+        }
         labels.push(String::from_utf8_lossy(&pkt[off..off + l]).into_owned());
         off += l;
     }
@@ -290,12 +293,30 @@ mod imp {
         }
     }
 
+    fn wintun_dll_path() -> std::path::PathBuf {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            std::path::PathBuf::from(local)
+                .join("DualNet")
+                .join("bin")
+                .join("dualnet_wintun.dll")
+        } else {
+            std::env::temp_dir().join("dualnet_wintun.dll")
+        }
+    }
+
     pub fn cleanup_orphan_routes() {
         if !is_elevated() {
             return;
         }
-        let dll_path = std::env::temp_dir().join("dualnet_wintun.dll");
+        let dll_path = wintun_dll_path();
         if !dll_path.exists() {
+            return;
+        }
+        // Verify exact byte-for-byte match against embedded WINTUN_DLL before loading as Admin.
+        if !std::fs::read(&dll_path)
+            .map(|b| b.as_slice() == WINTUN_DLL)
+            .unwrap_or(false)
+        {
             return;
         }
         if let Ok(wintun) = unsafe { wintun::load_from_path(&dll_path) } {
@@ -308,11 +329,14 @@ mod imp {
     }
 
     pub fn start_tun(core: Arc<ServerCore>) -> Result<TunHandle, String> {
-        let dll_path = std::env::temp_dir().join("dualnet_wintun.dll");
-        let need_write = std::fs::metadata(&dll_path)
-            .map(|m| m.len() != WINTUN_DLL.len() as u64)
-            .unwrap_or(true);
-        if need_write {
+        let dll_path = wintun_dll_path();
+        if let Some(parent) = dll_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let matches_embedded = std::fs::read(&dll_path)
+            .map(|b| b.as_slice() == WINTUN_DLL)
+            .unwrap_or(false);
+        if !matches_embedded {
             std::fs::write(&dll_path, WINTUN_DLL)
                 .map_err(|e| format!("Failed to write wintun.dll: {e}"))?;
         }
