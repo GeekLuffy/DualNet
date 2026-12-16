@@ -733,6 +733,8 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
+ "webview2-com",
+ "windows-core",
  "winreg",
  "wintun",
 ]

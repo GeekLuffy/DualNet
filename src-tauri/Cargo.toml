@@ -23,6 +23,8 @@ futures-util = "0.3"
 winreg = "0.56"
 wintun = "0.5"
 ipstack = "1.0"
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [profile.release]
 lto = true

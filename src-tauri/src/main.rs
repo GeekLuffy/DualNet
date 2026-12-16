@@ -528,6 +528,46 @@ fn set_auto_start_status(enabled: bool) -> Result<bool, String> {
     sysproxy::set_auto_start(enabled)
 }
 
+#[cfg(target_os = "windows")]
+fn trim_process_working_set() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
+    }
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn trim_process_working_set() {}
+
+fn set_window_low_memory(w: &tauri::WebviewWindow, low: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = w.with_webview(move |wv| {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
+            };
+            use windows_core::Interface;
+            unsafe {
+                if let Ok(core) = wv.controller().CoreWebView2() {
+                    if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                        let lvl = COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL(if low { 1 } else { 0 });
+                        let _ = wv19.SetMemoryUsageTargetLevel(lvl);
+                    }
+                }
+            }
+        });
+        if low {
+            trim_process_working_set();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (w, low);
+}
+
 fn main() {
     let controller = Arc::new(ProxyController::new());
     let downloads = Arc::new(DownloadManager::new());
@@ -577,6 +617,7 @@ fn main() {
                 }
                 if minimized_flag {
                     let _ = w.hide();
+                    set_window_low_memory(&w, true);
                 }
             }
 
@@ -590,6 +631,7 @@ fn main() {
                 .on_menu_event(move |app_handle, event| match event.id().as_ref() {
                     "show" => {
                         if let Some(w) = app_handle.get_webview_window("main") {
+                            set_window_low_memory(&w, false);
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
@@ -608,6 +650,7 @@ fn main() {
                     } = event
                     {
                         if let Some(w) = tray_handle.app_handle().get_webview_window("main") {
+                            set_window_low_memory(&w, false);
                             let _ = w.show();
                             let _ = w.set_focus();
                         }
@@ -624,6 +667,9 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                if let Some(w) = window.app_handle().get_webview_window(window.label()) {
+                    set_window_low_memory(&w, true);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
