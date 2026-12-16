@@ -1,5 +1,13 @@
 const invoke = window.__TAURI__?.core?.invoke;
 const tauriWin = window.__TAURI__?.window?.getCurrentWindow?.();
+function escHtml(v) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 const DARK_COLORS = ["#10b981", "#e2e8f0", "#f59e0b", "#38bdf8", "#f43f5e"];
 const LIGHT_COLORS = ["#059669", "#2563eb", "#d97706", "#0284c7", "#e11d48"];
 function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
@@ -538,7 +546,7 @@ async function pollDownloads() {
       const totSegBytes = d.segments.reduce((a, s) => a + s.bytes, 0);
       const segs = d.segments.map((s, si) => {
         const share = totSegBytes > 0 ? ` · ${((s.bytes / totSegBytes) * 100).toFixed(0)}%` : "";
-        return `<span class="dl-seg-pill" style="border-left:2px solid ${colors[si % colors.length]};">${s.label}: <strong style="color:var(--text)">${s.mbps.toFixed(1)}M</strong>${share}</span>`;
+        return `<span class="dl-seg-pill" style="border-left:2px solid ${colors[si % colors.length]};">${escHtml(s.label)}: <strong style="color:var(--text)">${s.mbps.toFixed(1)}M</strong>${share}</span>`;
       }).join("");
       const eta = (d.status === "downloading" && d.total_bytes > d.downloaded_bytes) ? fmtEta(d.total_bytes - d.downloaded_bytes, d.speed_mbps) : "";
       let progHtml = "";
@@ -563,13 +571,13 @@ async function pollDownloads() {
           + `<button class="btn-flat" style="padding:2px 8px;font-size:10px;margin-left:4px;" onclick="removeDl(${d.id})">Remove</button>`;
       } else {
         const col = d.status === "done" ? "var(--emerald)" : (d.status === "error" ? "var(--rose)" : "var(--amber)");
-        actions = `<span style="color:${col};font-weight:700;">${d.status.toUpperCase()}${d.error ? ": " + d.error : ""}</span>`
-          + `<button class="btn-flat" style="padding:2px 8px;font-size:10px;margin-left:8px;" onclick="retryDl(${d.id})">Retry</button>`
-          + `<button class="btn-flat" style="padding:2px 8px;font-size:10px;margin-left:4px;" onclick="removeDl(${d.id})">Remove</button>`;
+        actions = `<span style="color:${col};font-weight:700;">${escHtml(d.status.toUpperCase())}${d.error ? ": " + escHtml(d.error) : ""}</span>`
+          + `<button class="btn-flat" style="padding:2px 8px;font-size:10px;margin-left:8px;" onclick="retryDl(${Number(d.id)})">Retry</button>`
+          + `<button class="btn-flat" style="padding:2px 8px;font-size:10px;margin-left:4px;" onclick="removeDl(${Number(d.id)})">Remove</button>`;
       }
       return `<div class="dl-card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span style="color:var(--text);font-weight:700;font-size:12px;">${d.filename}</span>
+          <span style="color:var(--text);font-weight:700;font-size:12px;">${escHtml(d.filename)}</span>
           <span style="color:var(--muted);">${fmtBytes(d.downloaded_bytes)} / ${d.total_bytes > 0 ? fmtBytes(d.total_bytes) : "?"} (${pct.toFixed(0)}%) &nbsp; ${actions}</span>
         </div>
         <div class="dl-prog">${progHtml}</div>
@@ -639,7 +647,7 @@ async function loadInterfaces() {
   const sel = document.getElementById("ruleTarget");
   if (sel) {
     sel.innerHTML = detected.length > 0
-      ? detected.map(d => `<option value="${d.name}">${d.name}</option>`).join("")
+      ? detected.map(d => `<option value="${escHtml(d.name)}">${escHtml(d.name)}</option>`).join("")
       : `<option value="">No uplinks yet</option>`;
   }
 }
@@ -696,38 +704,38 @@ function renderNics(liveStats = []) {
         <div>
           <div class="nic-name">
             <span style="width:7px;height:7px;border-radius:50%;background:${st.enabled ? dotCol : "var(--muted)"};display:inline-block;"></span>
-            <span ondblclick="startNicRename(this, '${d.name}')" title="Double-click to rename (${d.name})" style="cursor:text;">${displayNicName(d.name)}</span>
+            <span data-nic="${escHtml(d.name)}" ondblclick="startNicRename(this, this.dataset.nic)" title="Double-click to rename (${escHtml(d.name)})" style="cursor:text;">${escHtml(displayNicName(d.name))}</span>
             <span class="badge" style="background:${d.is_virtual ? "rgba(245,158,11,0.14)" : "var(--surface-2)"};color:${d.is_virtual ? "var(--amber)" : "var(--muted)"}" title="${d.is_virtual ? "Virtual / VPN adapter" : "Physical network adapter"}">${d.is_virtual ? "VIRTUAL" : "HARDWARE"}</span>
-            <span class="badge" id="b-${idx}" style="background:${b.bg};color:${b.fg}">${b.t}</span>
-            <span class="badge" id="rtt-${idx}" style="display:${rttTxt ? "inline-block" : "none"};background:var(--surface-2);color:var(--muted);">${rttTxt}</span>
+            <span class="badge" id="b-${idx}" style="background:${b.bg};color:${b.fg}">${escHtml(b.t)}</span>
+            <span class="badge" id="rtt-${idx}" style="display:${rttTxt ? "inline-block" : "none"};background:var(--surface-2);color:var(--muted);">${escHtml(rttTxt)}</span>
           </div>
-          <div class="nic-ip" id="ip-${idx}">${maskIp(live.ip || d.ip)}</div>
+          <div class="nic-ip" id="ip-${idx}">${escHtml(maskIp(live.ip || d.ip))}</div>
         </div>
         <label class="sw">
-          <input type="checkbox" ${st.enabled ? "checked" : ""} onchange="toggleNic('${d.name}', this.checked)">
+          <input type="checkbox" data-nic="${escHtml(d.name)}" ${st.enabled ? "checked" : ""} onchange="toggleNic(this.dataset.nic, this.checked)">
           <span class="sw-track"></span>
         </label>
       </div>
       <div class="nic-stats">
         <div><div class="ns-k">DOWN</div><div class="ns-v" id="rx-${idx}">${live.rx_mbps.toFixed(1)} M</div></div>
         <div><div class="ns-k">UP</div><div class="ns-v" id="tx-${idx}">${live.tx_mbps.toFixed(1)} M</div></div>
-        <div><div class="ns-k">CONN / RX</div><div class="ns-v" id="cd-${idx}" title="${capTip}">${capTot > 0 ? `${fmtBytes(capUsed)} / ${fmtBytes(capTot)}` : `${live.active_conns} / ${fmtBytes(live.rx_bytes)}`}</div></div>
+        <div><div class="ns-k">CONN / RX</div><div class="ns-v" id="cd-${idx}" title="${escHtml(capTip)}">${capTot > 0 ? `${fmtBytes(capUsed)} / ${fmtBytes(capTot)}` : `${live.active_conns} / ${fmtBytes(live.rx_bytes)}`}</div></div>
       </div>
       <canvas id="sp-${idx}" class="nic-spark"></canvas>
-      <div class="cap-bar ${capTot > 0 ? "show" : ""}" id="cb-${idx}" title="${capTip}"><div class="cap-fill" id="cf-${idx}" style="width:${capPct.toFixed(1)}%;background:${capCol};"></div></div>
+      <div class="cap-bar ${capTot > 0 ? "show" : ""}" id="cb-${idx}" title="${escHtml(capTip)}"><div class="cap-fill" id="cf-${idx}" style="width:${capPct.toFixed(1)}%;background:${capCol};"></div></div>
       <div class="nic-foot">
         <span>Share <strong id="wv-${idx}" style="color:var(--text)">${st.weight}x</strong> · Cap ${st.max_gb > 0 ? st.max_gb + "G" : "∞"}</span>
         <div style="display:flex;gap:5px;">
-          <button class="chip-btn" onclick="probe('${d.ip}', ${idx})" title="Measure latency & public IP">Test</button>
-          <button class="chip-btn" onclick="toggleNicTune('${d.name}')">${expandedTune[d.name] ? "Done ▴" : "Tune ▾"}</button>
+          <button class="chip-btn" data-ip="${escHtml(d.ip)}" onclick="probe(this.dataset.ip, ${idx})" title="Measure latency & public IP">Test</button>
+          <button class="chip-btn" data-nic="${escHtml(d.name)}" onclick="toggleNicTune(this.dataset.nic)">${expandedTune[d.name] ? "Done ▴" : "Tune ▾"}</button>
         </div>
       </div>
       <div class="nic-tune">
         <div class="nic-ctrl">
           <span title="Traffic share: higher number sends more connections through this link">Share:</span>
-          <input class="w-range" id="wr-${idx}" type="range" min="1" max="5" value="${st.weight}" ${autoWeight ? "disabled" : ""} oninput="setW('${d.name}', ${idx}, this.value)">
+          <input class="w-range" id="wr-${idx}" type="range" min="1" max="5" value="${st.weight}" ${autoWeight ? "disabled" : ""} data-nic="${escHtml(d.name)}" oninput="setW(this.dataset.nic, ${idx}, this.value)">
           <span title="Data cap in GB (0 = unlimited)">Cap GB:</span>
-          <input class="cap-in" type="number" min="0" step="0.5" value="${st.max_gb || 0}" title="Data cap in GB (0 = unlimited)" onchange="setC('${d.name}', this.value)">
+          <input class="cap-in" type="number" min="0" step="0.5" value="${st.max_gb || 0}" title="Data cap in GB (0 = unlimited)" data-nic="${escHtml(d.name)}" onchange="setC(this.dataset.nic, this.value)">
         </div>
         <div class="probe-out" id="pr-${idx}"></div>
       </div>
@@ -922,7 +930,7 @@ function renderRules() {
   box.innerHTML = rules.map((r, idx) => {
     const desc = r.action === "pin" ? `PIN → ${r.target_iface || "Primary"}` : (r.action === "primary" ? "PRIMARY ONLY" : "BLOCK");
     return `<div style="display:flex;justify-content:space-between;align-items:center;padding:7px 9px;background:var(--bg);border:1px solid var(--line);border-radius:4px;font-family:var(--mono);font-size:11px;">
-      <span><strong style="color:var(--text);">${r.pattern}</strong> <span style="color:var(--emerald);margin-left:8px;">${desc}</span></span>
+      <span><strong style="color:var(--text);">${escHtml(r.pattern)}</strong> <span style="color:var(--emerald);margin-left:8px;">${escHtml(desc)}</span></span>
       <button class="btn-flat" style="padding:2px 7px;font-size:10px;" onclick="removeRule(${idx})">Remove</button>
     </div>`;
   }).join("");
@@ -1247,15 +1255,15 @@ function renderLiveConns() {
   }
   if (!liveGrouped) {
     lcl.innerHTML = conns.map(c => {
-      const pat = extractRulePattern(c.host).replace(/'/g, "");
-      const ifc = (c.iface || "").replace(/'/g, "");
+      const pat = extractRulePattern(c.host);
+      const ifc = c.iface || "";
       return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 9px;background:var(--bg);border:1px solid var(--line);border-radius:4px;font-family:var(--mono);font-size:11px;">
-        <span style="color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" title="${c.host}">${c.host}</span>
-        <span style="color:var(--emerald);white-space:nowrap;">${displayNicName(c.iface)}</span>
+        <span style="color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" title="${escHtml(c.host)}">${escHtml(c.host)}</span>
+        <span style="color:var(--emerald);white-space:nowrap;">${escHtml(displayNicName(c.iface))}</span>
         <span style="color:var(--muted);white-space:nowrap;">↓${fmtBytes(c.rx_bytes)} ↑${fmtBytes(c.tx_bytes)} • ${c.age_sec}s</span>
         <span style="display:flex;gap:4px;flex-shrink:0;">
-          <button class="chip-btn" title="Pin ${pat} to ${ifc}" onclick="quickRule('${pat}','pin','${ifc}')">Pin</button>
-          <button class="chip-btn" title="Block ${pat}" onclick="quickRule('${pat}','block','')">Block</button>
+          <button class="chip-btn" title="Pin ${escHtml(pat)} to ${escHtml(ifc)}" data-pat="${escHtml(pat)}" data-ifc="${escHtml(ifc)}" onclick="quickRule(this.dataset.pat,'pin',this.dataset.ifc)">Pin</button>
+          <button class="chip-btn" title="Block ${escHtml(pat)}" data-pat="${escHtml(pat)}" onclick="quickRule(this.dataset.pat,'block','')">Block</button>
         </span>
       </div>`;
     }).join("");
@@ -1273,20 +1281,18 @@ function renderLiveConns() {
   }
   const sorted = Object.values(groups).sort((a, b) => (b.rx + b.tx) - (a.rx + a.tx));
   lcl.innerHTML = sorted.map(g => {
-    const patSafe = g.pat.replace(/'/g, "");
-    const ifcSafe = (g.primaryIface || "").replace(/'/g, "");
     const existing = rules.find(r => r.pattern.toLowerCase() === g.pat.toLowerCase());
     const act = existing ? existing.action : "combine";
     const ifcList = Array.from(g.ifaces).map(displayNicName).join(", ");
     return `<div class="app-row">
       <div class="app-row-l">
-        <div class="app-row-name"><span>${g.pat}</span><span class="badge" style="background:var(--surface-2);color:var(--muted);">${g.count} ${g.count === 1 ? "socket" : "sockets"}</span></div>
-        <div class="app-row-sub">${ifcList} · ↓${fmtBytes(g.rx)} ↑${fmtBytes(g.tx)}</div>
+        <div class="app-row-name"><span>${escHtml(g.pat)}</span><span class="badge" style="background:var(--surface-2);color:var(--muted);">${g.count} ${g.count === 1 ? "socket" : "sockets"}</span></div>
+        <div class="app-row-sub">${escHtml(ifcList)} · ↓${fmtBytes(g.rx)} ↑${fmtBytes(g.tx)}</div>
       </div>
       <div class="seg" style="flex-shrink:0;">
-        <button class="${act === "combine" ? "active" : ""}" onclick="setAppRuleAction('${patSafe}','combine','')">Combine</button>
-        <button class="${act === "pin" ? "active" : ""}" onclick="setAppRuleAction('${patSafe}','pin','${ifcSafe}')" title="Pin to ${displayNicName(g.primaryIface)}">Pin</button>
-        <button class="${act === "block" ? "active" : ""}" onclick="setAppRuleAction('${patSafe}','block','')">Block</button>
+        <button class="${act === "combine" ? "active" : ""}" data-pat="${escHtml(g.pat)}" onclick="setAppRuleAction(this.dataset.pat,'combine','')">Combine</button>
+        <button class="${act === "pin" ? "active" : ""}" data-pat="${escHtml(g.pat)}" data-ifc="${escHtml(g.primaryIface || "")}" onclick="setAppRuleAction(this.dataset.pat,'pin',this.dataset.ifc)" title="Pin to ${escHtml(displayNicName(g.primaryIface))}">Pin</button>
+        <button class="${act === "block" ? "active" : ""}" data-pat="${escHtml(g.pat)}" onclick="setAppRuleAction(this.dataset.pat,'block','')">Block</button>
       </div>
     </div>`;
   }).join("");
@@ -1386,7 +1392,7 @@ function renderEvents() {
     return;
   }
   box.innerHTML = items.slice().reverse().map(e =>
-    `<div class="ev"><span class="ev-t">${e.ts}</span><span class="${e.kind === "warn" ? "ev-w" : "ev-i"}">${e.message}</span></div>`
+    `<div class="ev"><span class="ev-t">${escHtml(e.ts)}</span><span class="${e.kind === "warn" ? "ev-w" : "ev-i"}">${escHtml(e.message)}</span></div>`
   ).join("");
 }
 
@@ -1486,10 +1492,10 @@ function renderOnboardingNics() {
     const checked = selectedState[d.name]?.enabled !== false;
     return `<label class="onb-nic">
       <span class="onb-nic-l">
-        <input type="checkbox" data-onb-nic="${d.name}" ${checked ? "checked" : ""} />
-        <span class="onb-nic-name">${d.name}</span>
+        <input type="checkbox" data-onb-nic="${escHtml(d.name)}" ${checked ? "checked" : ""} />
+        <span class="onb-nic-name">${escHtml(d.name)}</span>
       </span>
-      <span class="onb-nic-ip">${maskIp(d.ip)}</span>
+      <span class="onb-nic-ip">${escHtml(maskIp(d.ip))}</span>
     </label>`;
   }).join("");
 }
