@@ -741,7 +741,7 @@ impl ServerCore {
 
         let core_ref = self;
         let tx_fut = async {
-            let mut buf = vec![0u8; 65_536];
+            let mut buf = vec![0u8; 32_768];
             loop {
                 let n = tokio::time::timeout(IDLE_TIMEOUT, cr.read(&mut buf)).await.ok()?.ok()?;
                 if n == 0 {
@@ -759,7 +759,7 @@ impl ServerCore {
         };
 
         let rx_fut = async {
-            let mut buf = vec![0u8; 65_536];
+            let mut buf = vec![0u8; 32_768];
             loop {
                 let n = tokio::time::timeout(IDLE_TIMEOUT, rr.read(&mut buf)).await.ok()?.ok()?;
                 if n == 0 {
@@ -949,7 +949,7 @@ async fn rebind_udp_sockets(
             let cp = client_peer.clone();
             let iface_cl = iface.clone();
             tokio::spawn(async move {
-                let mut buf = vec![0u8; 65535];
+                let mut buf = vec![0u8; 16_384];
                 while let Ok((n, from)) = rs_task.recv_from(&mut buf).await {
                     let caddr_opt = *cp.lock().unwrap();
                     if let Some(caddr) = caddr_opt {
@@ -1001,7 +1001,7 @@ async fn run_udp_associate(mut ctrl: TcpStream, core: Arc<ServerCore>) {
     rebind_udp_sockets(&core, &client_sock, &client_peer, &mut remote_sockets).await;
 
     let mut ctrl_buf = [0u8; 256];
-    let mut udp_buf = vec![0u8; 65535];
+    let mut udp_buf = vec![0u8; 16_384];
     loop {
         tokio::select! {
             _ = core.udp_rebind.notified() => {
